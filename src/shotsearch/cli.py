@@ -14,6 +14,7 @@ not re-analysed.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -23,6 +24,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -31,6 +33,9 @@ DEFAULT_MODEL = "google/siglip2-base-patch16-224"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
 SEARCH_POOL = 50  # candidates taken from each retriever before fusion
 RRF_K = 60
+# Bump when classify() or the way prompts are embedded changes: labels stored
+# under an older value are reported as stale until `recategorize` is run.
+CATEGORY_SCORING = 2
 
 # Edit these, or put your own in $XDG_CONFIG_HOME/shotsearch/categories.json
 # ({"name": "prompt", ...}) and run `shotsearch recategorize`.
@@ -105,7 +110,7 @@ def xdg(var: str, fallback: str) -> Path:
 
 
 def default_db() -> Path:
-    return Path(os.environ.get("SHOTSEARCH_DB") or xdg("XDG_DATA_HOME", ".local/share") / "shotsearch" / "index.db")
+    return Path(os.environ.get("SHOTSEARCH_DB") or xdg("XDG_DATA_HOME", ".local/share") / "index.db")
 
 
 def categories_file() -> Path:
@@ -191,7 +196,8 @@ def connect(db_path: Path, readonly: bool = False) -> sqlite3.Connection:
             con = sqlite3.connect(":memory:")  # behave like an empty index
             con.executescript(SCHEMA)
         else:
-            con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            # as_uri() percent-encodes '#', '?' and '%', which would otherwise cut the path short
+            con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
     else:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         con = sqlite3.connect(db_path)
@@ -215,6 +221,23 @@ def stored_model(con) -> str | None:
     return get_meta(con, "embed_model")
 
 
+def categories_fingerprint(cats: dict[str, str]) -> str:
+    """What stored category labels were computed from."""
+    return json.dumps({"scoring": CATEGORY_SCORING, "categories": cats}, sort_keys=True)
+
+
+def categories_stale(con, cats: dict[str, str]) -> bool:
+    """True if images were labelled with other categories (or older scoring) than the current ones."""
+    if not con.execute("SELECT 1 FROM files WHERE category IS NOT NULL LIMIT 1").fetchone():
+        return False
+    return get_meta(con, "categories") != categories_fingerprint(cats)
+
+
+def warn_if_categories_stale(con):
+    if categories_stale(con, load_categories()):
+        warn(f"categories have changed since images were labelled; run `{PROG} recategorize`")
+
+
 # --------------------------------------------------------------------------- #
 # models (imported lazily so `search -t`, `stats`, dry runs etc. stay fast)
 # --------------------------------------------------------------------------- #
@@ -225,16 +248,22 @@ def load_image(path: Path):
     with Image.open(path) as im:
         im.seek(0)  # first frame of GIFs
         im = ImageOps.exif_transpose(im)
+        if im.has_transparency_data:
+            # plain convert("RGB") drops alpha and usually leaves black, hiding dark text from OCR
+            im = im.convert("RGBA")
+            im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im)
         return im.convert("RGB")
 
 
 class OCR:
-    def __init__(self, params: dict | None = None):
+    def __init__(self, params: dict | None = None, threads: int | None = None):
         try:
             from rapidocr import RapidOCR
         except ImportError:
             die("rapidocr is not installed (pip install rapidocr onnxruntime)")
         base = {"Global.log_level": "error"}
+        if threads:
+            base["EngineConfig.onnxruntime.intra_op_num_threads"] = threads
         base.update(params or {})
         self.engine = RapidOCR(params=base)
 
@@ -253,16 +282,29 @@ class Embedder:
     def __init__(self, model_name: str, device: str = "auto"):
         try:
             import torch
-            from transformers import AutoModel, AutoProcessor
+            from transformers import AutoImageProcessor, AutoModel, AutoTokenizer
+            from transformers.utils import logging as hf_logging
         except ImportError:
             die("torch and transformers are needed for embeddings (or use `search -t`)")
         if device == "auto":
             device = "cuda" if torch.cuda.is_available() else "cpu"
         self.torch, self.device, self.name = torch, device, model_name
-        self.model = AutoModel.from_pretrained(model_name).eval().to(device)
-        self.proc = AutoProcessor.from_pretrained(model_name)
-        self.scale = float(self.model.logit_scale.exp())
-        self.bias = float(getattr(self.model, "logit_bias", torch.tensor(0.0)))
+        self._hf_logging = hf_logging
+        hf_logging.set_verbosity_error()  # config warnings on every load
+        self.model = self._pretrained(AutoModel).eval().to(device)
+        self.tok = self._pretrained(AutoTokenizer)
+        self._image_proc_cls, self._image_proc = AutoImageProcessor, None  # only indexing needs it
+        self.scale = self.model.logit_scale.detach().exp().item()
+
+    def _pretrained(self, cls):
+        """Load from the local HF cache, skipping the hub round-trip (~1 s); download only if needed."""
+        self._hf_logging.disable_progress_bar()  # "Loading weights" bar on every run
+        try:
+            return cls.from_pretrained(self.name, local_files_only=True)
+        except Exception:  # noqa: BLE001 - not cached (or incomplete): the normal path downloads or reports
+            print(f"{PROG}: fetching {self.name} from Hugging Face", file=sys.stderr)
+            self._hf_logging.enable_progress_bar()
+            return cls.from_pretrained(self.name)
 
     def _norm(self, out):
         t = out if isinstance(out, self.torch.Tensor) else getattr(out, "pooler_output", out[0])
@@ -270,24 +312,34 @@ class Embedder:
         return t.float().cpu().numpy()
 
     def images(self, images):
+        if self._image_proc is None:
+            self._image_proc = self._pretrained(self._image_proc_cls)
         with self.torch.inference_mode():
-            inputs = self.proc(images=images, return_tensors="pt").to(self.device)
+            inputs = self._image_proc(images=images, return_tensors="pt").to(self.device)
             return self._norm(self.model.get_image_features(**inputs))
 
     def texts(self, texts):
+        # SigLIP was trained on lowercased text and the SigLIP 2 tokenizer doesn't lowercase:
+        # "A Seal" and "a seal" otherwise embed quite differently.
+        texts = [t.lower() for t in texts]
         with self.torch.inference_mode():
-            inputs = self.proc(text=texts, padding="max_length", max_length=64,
-                               truncation=True, return_tensors="pt").to(self.device)
+            inputs = self.tok(texts, padding="max_length", max_length=64,
+                              truncation=True, return_tensors="pt").to(self.device)
             return self._norm(self.model.get_text_features(**inputs))
 
 
-def classify(img_emb, cat_emb, cat_names, scale, bias):
-    """Zero-shot: closest category prompt; score is SigLIP's sigmoid probability."""
+def classify(img_emb, cat_emb, cat_names, scale):
+    """Zero-shot: closest category prompt; score is the softmax probability over all categories.
+
+    (SigLIP's own per-pair sigmoid stays near zero for short prompts, so it says
+    little about how clear the choice was.)
+    """
     import numpy as np
-    logits = img_emb @ cat_emb.T * scale + bias
-    idx = logits.argmax(axis=1)
-    probs = 1.0 / (1.0 + np.exp(-logits[np.arange(len(idx)), idx]))
-    return [(cat_names[i], float(p)) for i, p in zip(idx, probs)]
+    logits = img_emb @ cat_emb.T * scale
+    probs = np.exp(logits - logits.max(axis=1, keepdims=True))
+    probs /= probs.sum(axis=1, keepdims=True)
+    idx = probs.argmax(axis=1)
+    return [(cat_names[i], float(probs[n, i])) for n, i in enumerate(idx)]
 
 
 # --------------------------------------------------------------------------- #
@@ -314,23 +366,31 @@ class Plan:
     missing: list = field(default_factory=list)   # (row_id, path): gone from disk
 
 
+def walk_images(root: Path, exts: set[str]):
+    if root.is_file():
+        yield root
+        return
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for name in sorted(filenames):
+            if Path(name).suffix.lower() in exts:
+                yield Path(dirpath) / name
+
+
 def iter_images(roots: list[Path], exts: set[str]):
+    seen: set[Path] = set()  # roots may overlap or repeat; each file once
     for root in roots:
-        if root.is_file():
-            yield root
-            continue
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-            for name in sorted(filenames):
-                if Path(name).suffix.lower() in exts:
-                    yield Path(dirpath) / name
+        for p in walk_images(root, exts):
+            if p not in seen:
+                seen.add(p)
+                yield p
 
 
 def under(path: str, roots: list[Path]) -> bool:
     return any(path == str(r) or path.startswith(str(r) + os.sep) for r in roots)
 
 
-def make_plan(con, roots, exts, retry_errors: bool) -> Plan:
+def make_plan(con, roots, exts, retry_errors: bool, force: bool = False) -> Plan:
     plan = Plan()
     rows = {r["path"]: r for r in con.execute("SELECT id, path, size, mtime, hash, error FROM files")}
     seen: set[str] = set()
@@ -344,8 +404,9 @@ def make_plan(con, roots, exts, retry_errors: bool) -> Plan:
             continue
         seen.add(key)
         row = rows.get(key)
+        redo = bool(row) and (force or (retry_errors and bool(row["error"])))
         if row and row["size"] == st.st_size and row["mtime"] == st.st_mtime:
-            if retry_errors and row["error"]:
+            if redo:
                 plan.analyse.append(Item(p, row["hash"], st.st_size, st.st_mtime, row["id"]))
             else:
                 plan.unchanged += 1
@@ -355,7 +416,7 @@ def make_plan(con, roots, exts, retry_errors: bool) -> Plan:
         except OSError as e:
             warn(f"{p}: {e}")
             continue
-        if row and row["hash"] == h and not (retry_errors and row["error"]):
+        if row and row["hash"] == h and not redo:
             plan.touched.append((row["id"], st.st_size, st.st_mtime))
         elif row:
             plan.analyse.append(Item(p, h, st.st_size, st.st_mtime, row["id"]))
@@ -376,14 +437,14 @@ def make_plan(con, roots, exts, retry_errors: bool) -> Plan:
     moved_ids = set()
     new_hashes: dict[str, str] = {}
     for it in new:
-        cands = missing_by_hash.get(it.hash)
+        cands = None if force else missing_by_hash.get(it.hash)  # --force: don't reuse stored analysis
         if cands:
             r = cands.pop()
             moved_ids.add(r["id"])
             plan.moved.append((r["id"], r["path"], it))
             if not r["error"]:
                 donors.setdefault(it.hash, r["id"])  # later duplicates can copy from it
-        elif it.hash in donors:
+        elif it.hash in donors and not force:
             plan.copies.append((donors[it.hash], it))
         elif it.hash in new_hashes:
             plan.copies_after.append((new_hashes[it.hash], it))
@@ -457,34 +518,61 @@ def apply_plan(con, plan: Plan, args):
     if not plan.analyse:
         return 0
 
-    import numpy as np
-    ocr = None if args.no_ocr else OCR(json.loads(args.ocr_params) if args.ocr_params else None)
+    # OCR is ~95% of the work. Several images at once with few threads each is
+    # both faster and much lighter on CPU than one image using every core.
+    ocr = None if args.no_ocr else OCR(args.ocr_params, threads=2 if args.jobs > 1 else None)
     emb = Embedder(args.model, args.device)
     cats = load_categories()
     cat_names = list(cats)
     cat_emb = emb.texts(list(cats.values()))
     with con:
         set_meta(con, "embed_model", args.model)
-        set_meta(con, "categories", json.dumps(cats))
+        if not categories_stale(con, cats):  # else leave the old value so the warning stays
+            set_meta(con, "categories", categories_fingerprint(cats))
 
     progress = Progress(len(plan.analyse), "analysing")
+    pool = ThreadPoolExecutor(max_workers=args.jobs)
+    try:
+        errors = analyse_batches(con, plan.analyse, args.batch_size, pool, ocr, emb,
+                                 cat_emb, cat_names, progress)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    progress.done()
+
+    with con:
+        for src_path, it in plan.copies_after:
+            src = con.execute("SELECT id FROM files WHERE path=?", (src_path,)).fetchone()
+            if src:
+                con.execute(COPY, (str(it.path), it.size, it.mtime, time.time(), src["id"]))
+    return errors
+
+
+def load_and_ocr(it: Item, ocr):
+    """-> (record for UPSERT, image for the embedder or None on error). Runs in worker threads."""
+    rec = {"path": str(it.path), "size": it.size, "mtime": it.mtime, "hash": it.hash,
+           "width": None, "height": None, "ocr_text": "", "ocr_conf": None, "category": None,
+           "category_score": None, "embedding": None, "error": None, "indexed_at": time.time()}
+    try:
+        im = load_image(it.path)
+        rec["width"], rec["height"] = im.size
+        if ocr:
+            rec["ocr_text"], rec["ocr_conf"] = ocr(im)
+        im.thumbnail((1024, 1024))  # the embedder resizes to 224/384 anyway
+        return rec, im
+    except Exception as e:  # noqa: BLE001 - keep going, record the error
+        rec["error"] = f"{type(e).__name__}: {e}"
+        return rec, None
+
+
+def analyse_batches(con, items, batch_size, pool, ocr, emb, cat_emb, cat_names, progress) -> int:
+    import numpy as np
     errors = 0
-    for batch in chunks(plan.analyse, args.batch_size):
+    for batch in chunks(items, batch_size):
         records, images = [], []
-        for it in batch:
-            rec = {"path": str(it.path), "size": it.size, "mtime": it.mtime, "hash": it.hash,
-                       "width": None, "height": None, "ocr_text": "", "ocr_conf": None, "category": None,
-                       "category_score": None, "embedding": None, "error": None, "indexed_at": time.time()}
-            try:
-                im = load_image(it.path)
-                rec["width"], rec["height"] = im.size
-                if ocr:
-                    rec["ocr_text"], rec["ocr_conf"] = ocr(im)
-                im.thumbnail((1024, 1024))  # the embedder resizes to 224/384 anyway
-                images.append(im)
-            except Exception as e:  # noqa: BLE001 - keep going, record the error
-                rec["error"] = f"{type(e).__name__}: {e}"
+        for rec, im in pool.map(functools.partial(load_and_ocr, ocr=ocr), batch):
             records.append(rec)
+            if im is not None:
+                images.append(im)
             progress.step(rec["path"])
 
         ok = [r for r in records if r["error"] is None]
@@ -501,7 +589,7 @@ def apply_plan(con, plan: Plan, args):
                 ok = [r for r in ok if r["error"] is None]
             if len(vecs):
                 vecs = np.stack(vecs)
-                labels = classify(vecs, cat_emb, cat_names, emb.scale, emb.bias)
+                labels = classify(vecs, cat_emb, cat_names, emb.scale)
                 for r, vec, (cat, score) in zip(ok, vecs, labels):
                     r["embedding"] = vec.astype(np.float32).tobytes()
                     r["category"], r["category_score"] = cat, score
@@ -509,13 +597,6 @@ def apply_plan(con, plan: Plan, args):
         with con:
             con.executemany(UPSERT, records)
         errors += sum(1 for r in records if r["error"])
-    progress.done()
-
-    with con:
-        for src_path, it in plan.copies_after:
-            src = con.execute("SELECT id FROM files WHERE path=?", (src_path,)).fetchone()
-            if src:
-                con.execute(COPY, (str(it.path), it.size, it.mtime, time.time(), src["id"]))
     return errors
 
 
@@ -527,6 +608,9 @@ def cmd_index(args):
         exts |= {".heic", ".heif"}
     except ImportError:
         pass
+    from PIL import features
+    if features.check("avif"):  # built into Pillow 11.3+
+        exts.add(".avif")
 
     roots = []
     for r in args.paths:
@@ -544,7 +628,8 @@ def cmd_index(args):
         die(f"index was built with {prev}; mixing embedding models breaks search. "
             f"Use --model {prev}, or start a new index with --db.")
 
-    plan = make_plan(con, roots, exts, args.retry_errors)
+    warn_if_categories_stale(con)
+    plan = make_plan(con, roots, exts, args.retry_errors, args.force)
     print_plan(plan, args.dry_run, args.keep_missing, args.verbose)
     if args.dry_run:
         if plan.analyse:
@@ -582,7 +667,7 @@ def text_search(con, query, limit, category):
     return [(r["id"], r["snip"]) for r in rows]
 
 
-def semantic_search(con, query, limit, category, device):
+def semantic_search(con, query, limit, category, device, min_sim=None):
     import numpy as np
     model = stored_model(con)
     if not model:
@@ -597,35 +682,48 @@ def semantic_search(con, query, limit, category, device):
     q = Embedder(model, device).texts([query])[0]
     sims = mat @ q
     top = np.argsort(-sims)[:limit]
-    return [(int(ids[i]), float(sims[i])) for i in top]
+    return [(int(ids[i]), float(sims[i])) for i in top if min_sim is None or sims[i] >= min_sim]
+
+
+def check_category(con, category: str | None):
+    if not category:
+        return
+    known = [r[0] for r in con.execute(
+        "SELECT DISTINCT category FROM files WHERE category IS NOT NULL ORDER BY 1")]
+    if category not in known:
+        die(f"no images in category {category!r}; the index has: {', '.join(known) or '(nothing yet)'}")
 
 
 def run_search(con, args) -> list[dict]:
+    check_category(con, args.category)
     query = " ".join(args.query).strip()
     if not query:
         if not args.category:
             die("give a query, a --category, or both")
         rows = con.execute("SELECT id FROM files WHERE category=? ORDER BY category_score DESC LIMIT ?",
                            (args.category, args.limit)).fetchall()
-        return fetch_results(con, [(r["id"], None, 0.0) for r in rows])
+        return fetch_results(con, [(r["id"], None, 0.0, None) for r in rows])
 
-    text_hits = [] if args.semantic else text_search(con, query, SEARCH_POOL, args.category)
-    sem_hits = [] if args.text else semantic_search(con, query, SEARCH_POOL, args.category, args.device)
+    pool = max(SEARCH_POOL, args.limit)  # candidates per retriever; never fewer than asked for
+    text_hits = [] if args.semantic else text_search(con, query, pool, args.category)
+    sem_hits = [] if args.text else semantic_search(con, query, pool, args.category, args.device,
+                                                    args.min_sim)
 
     scores: dict[int, float] = {}
     snippets: dict[int, str | None] = {}
     for rank, (fid, snip) in enumerate(text_hits):
         scores[fid] = scores.get(fid, 0.0) + 1.0 / (RRF_K + rank + 1)
         snippets[fid] = snip
+    sims = dict(sem_hits)
     for rank, (fid, _sim) in enumerate(sem_hits):
         scores[fid] = scores.get(fid, 0.0) + 1.0 / (RRF_K + rank + 1)
     ranked = sorted(scores.items(), key=lambda kv: -kv[1])[: args.limit]
-    return fetch_results(con, [(fid, snippets.get(fid), sc) for fid, sc in ranked])
+    return fetch_results(con, [(fid, snippets.get(fid), sc, sims.get(fid)) for fid, sc in ranked])
 
 
 def fetch_results(con, items):
     out = []
-    for fid, snip, score in items:
+    for fid, snip, score, sim in items:
         r = con.execute("SELECT path, category, category_score, ocr_text FROM files WHERE id=?",
                         (fid,)).fetchone()
         if not r:
@@ -634,7 +732,7 @@ def fetch_results(con, items):
             first = next((ln for ln in r["ocr_text"].splitlines() if ln.strip()), "")
             snip = first[:100]
         out.append({"path": r["path"], "category": r["category"], "category_score": r["category_score"],
-                        "score": score, "snippet": snip or ""})
+                    "score": score, "similarity": sim, "snippet": snip or ""})
     return out
 
 
@@ -721,6 +819,7 @@ def cmd_stats(args):
     if args.errors:
         for row in con.execute("SELECT path, error FROM files WHERE error IS NOT NULL"):
             print(f"  {tilde(row['path'])}: {row['error']}")
+    warn_if_categories_stale(con)
     return 0
 
 
@@ -736,7 +835,7 @@ def cmd_recategorize(args):
         return 0
     emb = Embedder(model, args.device)
     mat = np.frombuffer(b"".join(r["embedding"] for r in rows), dtype=np.float32).reshape(len(rows), -1)
-    new = classify(mat, emb.texts(list(cats.values())), list(cats), emb.scale, emb.bias)
+    new = classify(mat, emb.texts(list(cats.values())), list(cats), emb.scale)
     changes: dict[tuple, int] = {}
     for r, (cat, _) in zip(rows, new):
         if r["category"] != cat:
@@ -749,7 +848,7 @@ def cmd_recategorize(args):
         with con:
             con.executemany("UPDATE files SET category=?, category_score=? WHERE id=?",
                             [(c, s, r["id"]) for r, (c, s) in zip(rows, new)])
-            set_meta(con, "categories", json.dumps(cats))
+            set_meta(con, "categories", categories_fingerprint(cats))
     return 0
 
 
@@ -776,13 +875,43 @@ def cmd_categories(args):
 # CLI
 # --------------------------------------------------------------------------- #
 
+def positive_int(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}")
+    return n
+
+
+def json_object(value: str) -> dict:
+    try:
+        data = json.loads(value)
+    except json.JSONDecodeError as e:
+        raise argparse.ArgumentTypeError(f"invalid JSON: {e}") from None
+    if not isinstance(data, dict):
+        raise argparse.ArgumentTypeError("expected a JSON object")
+    return data
+
+
+def default_jobs() -> int:
+    return max(1, min(8, (os.cpu_count() or 2) // 2))
+
+
 def build_parser():
     from shotsearch import __version__
     ap = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n\n")[0])
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("--db", type=Path, default=default_db(),
                     help="index database (default: %(default)s; env SHOTSEARCH_DB)")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    # --db is also accepted after the subcommand; SUPPRESS keeps an absent one
+    # from overwriting the value parsed before it.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--db", type=Path, default=argparse.SUPPRESS,
+                        help="index database (may also be given before the command)")
+    sub = ap.add_subparsers(dest="cmd", required=True, parser_class=functools.partial(
+        argparse.ArgumentParser, parents=[common]))
 
     p = sub.add_parser("index", help="add/update images (also handles moves, duplicates, deletions)")
     p.add_argument("paths", nargs="+", help="directories or image files")
@@ -790,12 +919,16 @@ def build_parser():
     p.add_argument("-v", "--verbose", action="store_true", help="with --dry-run, list every file")
     p.add_argument("--keep-missing", action="store_true", help="don't drop index entries for deleted files")
     p.add_argument("--retry-errors", action="store_true", help="re-analyse images that failed before")
+    p.add_argument("--force", action="store_true",
+                   help="re-analyse every image under the paths (e.g. after indexing with --no-ocr)")
     p.add_argument("--no-ocr", action="store_true", help="skip OCR (embeddings/categories only)")
-    p.add_argument("--ocr-params", metavar="JSON",
+    p.add_argument("--ocr-params", metavar="JSON", type=json_object,
                    help='extra RapidOCR params, e.g. \'{"Global.max_side_len": 4000}\'')
     p.add_argument("--model", default=None, help=f"embedding model (default: {DEFAULT_MODEL})")
     p.add_argument("--device", default="auto", help="torch device: auto, cpu, cuda (default: auto)")
-    p.add_argument("--batch-size", type=int, default=16)
+    p.add_argument("--batch-size", type=positive_int, default=16, help="images per embedding batch")
+    p.add_argument("-j", "--jobs", type=positive_int, default=default_jobs(),
+                   help="images loaded and OCR'd in parallel (default: %(default)s)")
     p.set_defaults(func=cmd_index)
 
     for name, func, hlp in (("search", cmd_search, "search by text in the image and/or description"),
@@ -806,7 +939,10 @@ def build_parser():
         mode.add_argument("-t", "--text", action="store_true", help="OCR text only (fast, no model load)")
         mode.add_argument("-s", "--semantic", action="store_true", help="description/embedding only")
         p.add_argument("-c", "--category", help="only this category")
-        p.add_argument("-k", "--limit", type=int, default=20)
+        p.add_argument("-k", "--limit", type=positive_int, default=20)
+        p.add_argument("--min-sim", type=float, metavar="X",
+                       help="drop embedding matches with cosine similarity below X "
+                            "(see \"similarity\" in --json output to pick a value)")
         p.add_argument("--device", default="auto")
         if name == "search":
             out = p.add_mutually_exclusive_group()

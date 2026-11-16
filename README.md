@@ -20,6 +20,7 @@ nix-shell                 # NixOS: provides uv, Python and native libs, then run
 uv sync                   # creates .venv; first run: also commit the generated uv.lock
 uv sync --extra heic      # optional HEIC/HEIF support
 uv run shotsearch --help
+uv run pytest             # tests (no models needed)
 uv tool install .         # optional: put `shotsearch` on your PATH
 ```
 
@@ -43,6 +44,7 @@ ss search -t nixos-unstable        # text only: instant, no model load
 ss search -s "cat on a keyboard"   # meaning only
 ss search -c meme "monday"         # within one category
 ss search -c anime                 # everything in a category, best matches first
+ss search -k 100 --json "error"    # more results, machine-readable (includes "similarity")
 ss pick "error"                    # choose in fzf with image previews (chafa)
 ss show ~/Pictures/Screenshots/x.png
 ss stats --errors
@@ -53,6 +55,11 @@ Re-running `index` is incremental:
 - Moved, renamed or duplicated files are matched by sha256, and their OCR and
   embeddings are reused.
 - Deleted files are dropped from the index. Use `--keep-missing` to keep them.
+- `--force` re-analyses everything under the given paths, e.g. to add OCR text
+  to images first indexed with `--no-ocr`.
+
+OCR is nearly all of the indexing time. `-j N` sets how many images are loaded
+and OCR'd in parallel (default: half the cores, at most 8).
 
 ## Categories
 
@@ -66,10 +73,19 @@ ss recategorize             # apply (uses stored embeddings, takes seconds)
 Prompts work best as short descriptions of what the image looks like, e.g.
 `"terminal": "a screenshot of a terminal window with text"`.
 
+The number shown next to a category is how clearly it won against the other
+categories (softmax, 0 to 1). `index` and `stats` warn when `categories.json`
+has changed since the images were labelled.
+
 ## Notes and limits (v1)
 
 - Search modes that use embeddings (the default and `-s`) load SigLIP each time,
   which takes a few seconds. `-t` is instant.
+- Embedding search always has a "closest" image, so it returns results even for
+  nonsense queries. `--min-sim X` drops matches below a cosine similarity; there
+  is no default because useful values depend on the query (good matches score
+  roughly 0.05 to 0.15 with SigLIP 2, but so does gibberish against screenshots).
+- Queries and category prompts are lowercased before embedding, as SigLIP expects.
 - Very tall scrolling screenshots get scaled down before OCR. Try
   `--ocr-params '{"Global.max_side_len": 4000}'`.
 - The index is tied to one embedding model. To switch models, start a new index
