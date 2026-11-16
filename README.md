@@ -1,0 +1,78 @@
+# shotsearch
+
+Search your screenshots and memes by the text in them or by what they show, and
+sort them into categories. Everything runs locally.
+
+| Stage | Model | Notes |
+|---|---|---|
+| OCR | RapidOCR (PP-OCRv6 small, bundled ONNX) | no download, CPU is fine |
+| Embeddings | SigLIP 2 (`google/siglip2-base-patch16-224`) | downloaded from Hugging Face on first run |
+| Categories | zero-shot against prompts in `categories.json` | change them any time, no re-indexing |
+| Storage | SQLite: FTS5 trigram index + float32 vectors | `~/.local/share/shotsearch/index.db` |
+
+## Setup
+
+Dependencies are managed with [uv](https://docs.astral.sh/uv/) (`pyproject.toml` + `uv.lock`).
+
+```sh
+nix-shell                 # NixOS: provides uv, Python and native libs, then runs `uv sync`
+# elsewhere:
+uv sync                   # creates .venv; first run: also commit the generated uv.lock
+uv sync --extra heic      # optional HEIC/HEIF support
+uv run shotsearch --help
+uv tool install .         # optional: put `shotsearch` on your PATH
+```
+
+torch comes from PyTorch's CPU-only index (set in `pyproject.toml`), which
+avoids several GB of CUDA libraries. For an AMD GPU, change the index URL to
+the ROCm one and run `uv lock --upgrade-package torch`.
+
+
+```sh
+alias ss='uv run shotsearch'
+```
+
+## Usage
+
+```sh
+ss index -n -v ~/Pictures/Screenshots ~/Pictures/Memes   # dry run: what would change
+ss index ~/Pictures/Screenshots ~/Pictures/Memes         # first run analyses everything
+
+ss search "cargo build failed"     # hybrid: OCR text + meaning
+ss search -t nixos-unstable        # text only: instant, no model load
+ss search -s "cat on a keyboard"   # meaning only
+ss search -c meme "monday"         # within one category
+ss search -c anime                 # everything in a category, best matches first
+ss pick "error"                    # choose in fzf with image previews (chafa)
+ss show ~/Pictures/Screenshots/x.png
+ss stats --errors
+```
+
+Re-running `index` is incremental:
+- Unchanged files are skipped by size and mtime.
+- Moved, renamed or duplicated files are matched by sha256, and their OCR and
+  embeddings are reused.
+- Deleted files are dropped from the index. Use `--keep-missing` to keep them.
+
+## Categories
+
+```sh
+ss categories --init        # writes ~/.config/shotsearch/categories.json
+$EDITOR ~/.config/shotsearch/categories.json
+ss recategorize -n          # preview what changes
+ss recategorize             # apply (uses stored embeddings, takes seconds)
+```
+
+Prompts work best as short descriptions of what the image looks like, e.g.
+`"terminal": "a screenshot of a terminal window with text"`.
+
+## Notes and limits (v1)
+
+- Search modes that use embeddings (the default and `-s`) load SigLIP each time,
+  which takes a few seconds. `-t` is instant.
+- Very tall scrolling screenshots get scaled down before OCR. Try
+  `--ocr-params '{"Global.max_side_len": 4000}'`.
+- The index is tied to one embedding model. To switch models, start a new index
+  with `--db`.
+- `description` is already in the schema and full-text index, ready for
+  `image-describe` (ollama) output on images that are hard to classify.
