@@ -25,8 +25,10 @@ uv tool install .         # optional: put `shotsearch` on your PATH
 ```
 
 torch comes from PyTorch's CPU-only index (set in `pyproject.toml`), which
-avoids several GB of CUDA libraries. For an AMD GPU, change the index URL to
-the ROCm one and run `uv lock --upgrade-package torch`.
+avoids several GB of GPU libraries. A GPU build gains little for indexing: OCR
+is ~95% of the time and most of that is CPU-side pre- and post-processing.
+Measured on a Radeon RX 9060 XT with the ROCm 7.2 build (6.7 GB) and RapidOCR's
+torch engine on the GPU: 70-76 s instead of 81-83 s for 65 images.
 
 
 ```sh

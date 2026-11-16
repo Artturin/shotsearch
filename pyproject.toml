@@ -28,8 +28,9 @@ requires = ["uv_build>=0.9,<0.12"]
 build-backend = "uv_build"
 
 # torch from PyTorch's CPU-only index: the default PyPI wheel pulls in
-# several GB of CUDA libraries. For an AMD GPU, change the URL to e.g.
-# https://download.pytorch.org/whl/rocm6.4 and run `uv lock --upgrade-package torch`.
+# several GB of CUDA libraries. A ROCm build (e.g. .../whl/rocm7.2, which also
+# needs `triton-rocm` sourced from that index) was measured and gains ~10%
+# on indexing; see README.
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
