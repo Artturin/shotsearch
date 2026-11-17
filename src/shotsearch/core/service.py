@@ -151,13 +151,22 @@ class ShotSearch:
         return search.indexed_categories(self.db.reader())
 
     def get_image(self, path: str | Path) -> ImageRecord:
-        resolved = str(Path(path).expanduser().resolve())
-        r = self.db.reader().execute(
-            "SELECT id, path, size, mtime, hash, width, height, ocr_text, ocr_conf, description, category, "
-            "category_score, error, indexed_at FROM files WHERE path=?", (resolved,)).fetchone()
-        if not r:
-            raise NotIndexedError(str(path))
-        return ImageRecord(**dict(r))
+        """What the index holds for `path`. Raises NotIndexedError.
+
+        The index stores paths as found while walking the folders, so a symlinked file is under
+        the link's own path. Look that up first, then the fully resolved path (a link to a file
+        that was indexed under its real name).
+        """
+        given = Path(path).expanduser()
+        candidates = dict.fromkeys([os.path.abspath(given), str(given.resolve())])
+        con = self.db.reader()
+        for candidate in candidates:
+            r = con.execute(
+                "SELECT id, path, size, mtime, hash, width, height, ocr_text, ocr_conf, description, category, "
+                "category_score, error, indexed_at FROM files WHERE path=?", (candidate,)).fetchone()
+            if r:
+                return ImageRecord(**dict(r))
+        raise NotIndexedError(str(path))
 
     def stats(self, with_errors: bool = False) -> Stats:
         con = self.db.reader()

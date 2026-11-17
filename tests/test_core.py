@@ -215,6 +215,24 @@ def test_prune(app, pics, tmp_path):
     assert app.stats().total == 4 and app.prune().missing == []
 
 
+def test_symlinked_files_can_be_looked_up(app, pics, tmp_path, monkeypatch):
+    """The index keeps a symlinked file under the link's path; looking it up must not resolve it away."""
+    from shotsearch.common.overview import lookup
+    real = make_image(tmp_path / "elsewhere" / "real.png", "blue", (50, 50))
+    (pics / "link.png").symlink_to(real)
+    app.index(opts(pics))
+    link = str(pics / "link.png")
+    assert link in [r.path for r in app.search(SearchQuery("blue", SearchMode.SEMANTIC, limit=10))]
+    assert app.get_image(link).path == link and lookup(app, link).width == 50  # what the GUI and TUI use
+    monkeypatch.chdir(pics)
+    assert app.get_image("link.png").path == link  # relative, as typed on the command line
+    assert app.get_image(pics / "green.png").path == str(pics / "green.png")
+    (tmp_path / "alias.png").symlink_to(pics / "green.png")  # a link to a file indexed under its real name
+    assert app.get_image(tmp_path / "alias.png").path == str(pics / "green.png")
+    with pytest.raises(NotIndexedError):
+        app.get_image(real)  # the link's target was never indexed itself
+
+
 # --------------------------------------------------------------------------- #
 # folders that look unavailable (unmounted drive, sync not done yet)
 # --------------------------------------------------------------------------- #
