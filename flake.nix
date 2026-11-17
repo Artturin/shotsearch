@@ -49,6 +49,22 @@
               pkgs.zlib
               pkgs.glib # opencv
               pkgs.libGL
+              # Qt 6 from the PySide6 wheel (`shotsearch gui`, GUI tests)
+              pkgs.zstd
+              pkgs.dbus
+              pkgs.fontconfig
+              pkgs.freetype
+              pkgs.libxkbcommon
+              pkgs.wayland # native Wayland platform plugin
+              # xcb platform plugin, the fallback under X11/XWayland
+              pkgs.libx11
+              pkgs.libxcb
+              pkgs.libxcb-util
+              pkgs.libxcb-wm
+              pkgs.libxcb-image
+              pkgs.libxcb-keysyms
+              pkgs.libxcb-render-util
+              pkgs.libxcb-cursor
             ];
           };
         };
