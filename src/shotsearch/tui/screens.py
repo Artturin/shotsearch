@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import functools
+import os
 import subprocess
+import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import ClassVar
 
@@ -43,15 +47,52 @@ from shotsearch.core import (
 from shotsearch.tui.images import RENDERERS, decode_preview
 from shotsearch.tui.workers import TaskFailed, TaskFinished, TaskProgress, Tasks
 
+OPENER_WATCH_SECONDS = 10.0  # how long the opener's output is collected for the messages screen
 
-def open_folder(path: str) -> bool:
-    """Show the file's folder in the file manager (xdg-open), detached and silent."""
+
+def open_folder(app, path: str):
+    """Show the file's folder in the file manager (xdg-open), detached from the TUI.
+
+    Says so at once. What the opener prints until it exits (at most OPENER_WATCH_SECONDS)
+    goes to the messages screen: xdg-open exits 0 even when the program it starts fails, so
+    its output is often the only sign. The output goes to an unlinked temporary file, not a
+    pipe, so the opened program can still write to it after the TUI has quit."""
+    folder = str(Path(path).parent)
+    out = tempfile.TemporaryFile()  # noqa: SIM115 - the watcher thread closes it
     try:
-        subprocess.Popen(["xdg-open", str(Path(path).parent)], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError:
-        return False
-    return True
+        proc = subprocess.Popen(["xdg-open", folder], stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as e:
+        out.close()
+        app.notify(f"Could not run xdg-open: {e}", severity="error", markup=False)
+        return
+    app.notify(f"Opening {folder}", markup=False)
+    threading.Thread(target=_watch_opener, args=(app, folder, proc, out), daemon=True).start()
+
+
+def _watch_opener(app, folder: str, proc: subprocess.Popen, out):
+    """Thread: collect the opener's output until it exits or the time is up, then report it."""
+    deadline = time.monotonic() + OPENER_WATCH_SECONDS
+    chunks: list[bytes] = []
+    offset = 0
+    try:
+        while True:
+            code = proc.poll()
+            chunk = os.pread(out.fileno(), 65536, offset)
+            if chunk:
+                chunks.append(chunk)
+                offset += len(chunk)
+                continue
+            if code is not None or time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+    finally:
+        out.close()
+    text = b"".join(chunks).decode(errors="replace").strip()
+    try:
+        app.call_from_thread(app.opener_finished, folder, text, code)
+    except RuntimeError:  # the app has quit meanwhile
+        pass
 
 
 class StatusBar(Static):
@@ -147,8 +188,7 @@ class DetailScreen(SubScreen):
         self.notify("Copied text", markup=False)
 
     def action_open_folder(self):
-        if not open_folder(self.result.path):
-            self.notify("xdg-open is not available", severity="error", markup=False)
+        open_folder(self.app, self.result.path)
 
 
 # --------------------------------------------------------------------------- #

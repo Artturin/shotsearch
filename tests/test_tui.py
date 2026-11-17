@@ -1,5 +1,6 @@
 """The Textual frontend, driven headless with Pilot and the stub models."""
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -168,9 +169,24 @@ def test_tui_classes_do_not_shadow_textual_attributes():
 # details, copy, open
 # --------------------------------------------------------------------------- #
 
-def test_details_copy_and_open(indexed, pics, monkeypatch):
-    opened = []
-    monkeypatch.setattr("shotsearch.tui.screens.subprocess.Popen", lambda cmd, **kw: opened.append(cmd))
+def fake_opener(tmp_path, monkeypatch, body: str = "") -> Path:
+    """Put a stand-in `xdg-open` first on PATH: it records its argument, then runs `body`.
+    Returns the file it records into."""
+    folder = tmp_path / "opener"
+    folder.mkdir()
+    script = folder / "xdg-open"
+    script.write_text(f'#!/bin/sh\necho "$1" >> "{folder}/opened"\n{body}\n')
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return folder / "opened"
+
+
+def notes(app) -> list[tuple[str, str]]:
+    return [(n.message, n.severity) for n in app._notifications]
+
+
+def test_details_copy_and_open(indexed, pics, tmp_path, monkeypatch):
+    opened = fake_opener(tmp_path, monkeypatch)
 
     async def scenario():
         app = ShotSearchApp(indexed)
@@ -180,7 +196,8 @@ def test_details_copy_and_open(indexed, pics, monkeypatch):
             await pilot.press("y")  # on the main screen: copies the highlighted result's path
             assert app.clipboard == str(pics / "green.png")
             await pilot.press("o")
-            assert opened == [["xdg-open", str(pics)]]  # the folder, not the file
+            await until(pilot, lambda: opened.exists())
+            assert opened.read_text() == f"{pics}\n"  # the folder, not the file
 
             await pilot.press("enter")
             await until(pilot, lambda: isinstance(app.screen, DetailScreen))
@@ -197,9 +214,62 @@ def test_details_copy_and_open(indexed, pics, monkeypatch):
             await pilot.press("y")
             assert app.clipboard == str(pics / "green.png")
             await pilot.press("o")
-            assert opened[-1] == ["xdg-open", str(pics)]
+            await until(pilot, lambda: opened.read_text().count("\n") == 2)
+            assert opened.read_text() == f"{pics}\n{pics}\n"
             await pilot.press("escape")
             assert app.screen is app.main
+    drive(scenario)
+
+
+def test_open_folder_says_what_happens(indexed, pics, tmp_path, monkeypatch):
+    """xdg-open exits 0 even when the program it starts fails, so `o` says at once that it is
+    opening the folder, and what the opener prints goes to the messages screen (!)."""
+    from textual.widgets import TextArea
+
+    opened = fake_opener(tmp_path, monkeypatch, 'echo "no handler for $1" >&2\nexit 4')
+
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            await pilot.press("o")  # nothing searched yet
+            assert notes(app)[-1] == ("No result highlighted", "information")
+
+            await search(pilot, "green picture", SearchMode.TEXT)
+            await pilot.press("o")
+            assert (f"Opening {pics}", "information") in notes(app)
+            await until(pilot, lambda: notes(app)[-1][1] == "error")
+            assert notes(app)[-1][0] == f"Could not open {pics}: xdg-open exited with status 4 (output: see !)"
+            assert app.captured[-1] == f"xdg-open {pics}:\nno handler for {pics}"
+            screen = await open_screen(pilot, "exclamation_mark", "MessagesScreen")
+            assert f"no handler for {pics}" in screen.query_one("#messages", TextArea).text
+            await pilot.press("escape")
+
+            monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))  # no xdg-open at all
+            await pilot.press("o")
+            assert notes(app)[-1][1] == "error"
+            assert notes(app)[-1][0].startswith("Could not run xdg-open:")
+        assert opened.read_text() == f"{pics}\n"
+    drive(scenario)
+
+
+def test_a_quiet_opener_that_keeps_running_does_not_hold_up_the_tui(indexed, pics, tmp_path, monkeypatch):
+    """A file manager (or kitty) that stays open: the TUI only says it is opening the folder."""
+    import time
+
+    opened = fake_opener(tmp_path, monkeypatch, "sleep 3")
+    monkeypatch.setattr("shotsearch.tui.screens.OPENER_WATCH_SECONDS", 0.5)
+
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            await search(pilot, "green picture", SearchMode.TEXT)
+            start = time.monotonic()
+            await pilot.press("o")
+            assert time.monotonic() - start < 1
+            await until(pilot, lambda: opened.exists())
+            await pilot.pause(1.0)  # past the watch time: nothing printed, nothing to report
+            assert notes(app)[-1] == (f"Opening {pics}", "information")
+            assert app.captured == []
     drive(scenario)
 
 

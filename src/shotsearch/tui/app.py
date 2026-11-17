@@ -231,8 +231,10 @@ class MainScreen(Tasks, Screen):
 
     def action_open_folder(self):
         result = self.results.current
-        if result is not None and not open_folder(result.path):
-            self.notify("xdg-open is not available", severity="error", markup=False)
+        if result is None:
+            self.notify("No result highlighted", markup=False)
+        else:
+            open_folder(self.app, result.path)
 
     def action_open(self, what: str):
         screens = {"index": IndexScreen, "categories": CategoriesScreen, "models": ModelsScreen,
@@ -327,12 +329,25 @@ class ShotSearchApp(Tasks, App):
 
     def on_print(self, event: events.Print):
         text = event.text.strip()
-        if not text:
-            return
+        if text:
+            self.add_message(text, warn=event.stderr)
+
+    def add_message(self, text: str, *, warn: bool = False):
+        """Keep `text` for the messages screen; `warn` also shows it briefly."""
         self.captured.append(text)
         del self.captured[:-500]
-        if event.stderr:
+        if warn:
             self.notify(text[:300], severity="warning", title="Message (see !)", markup=False)
+
+    def opener_finished(self, folder: str, output: str, code: int | None):
+        """What xdg-open printed for `folder`, and its exit status (None: still running)."""
+        if output:
+            self.add_message(f"xdg-open {folder}:\n{output}")
+        if code:
+            self.notify(f"Could not open {folder}: xdg-open exited with status {code}"
+                        + (" (output: see !)" if output else ""), severity="error", markup=False)
+        elif output:
+            self.notify(f"xdg-open printed something for {folder} (see !)", severity="warning", markup=False)
 
     def action_messages(self):
         self.push_screen(MessagesScreen())
