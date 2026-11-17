@@ -34,7 +34,7 @@ dev = [
 ]
 
 [build-system]
-requires = ["uv_build>=0.9,<0.12"]
+requires = ["uv_build>=0.9,<0.14"]
 build-backend = "uv_build"
 
 # torch from PyTorch's CPU-only index: the default PyPI wheel pulls in
