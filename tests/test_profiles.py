@@ -300,6 +300,25 @@ def test_cli_profile_selects_index_categories_and_settings(run, dirs, pics):
     assert "images     0 " in run("--profile", "work", "--db", data / "other.db", "stats")[1]
 
 
+def test_cli_profiles_works_while_the_selected_profile_or_a_config_is_unusable(run, dirs, monkeypatch):
+    """`profiles` is how to see what there is and make what is missing: it must not need the
+    selected profile, nor a readable config.json."""
+    config, data = dirs
+    monkeypatch.setenv("SHOTSEARCH_PROFILE", "gone")
+    code, out, err = run("profiles")
+    assert (code, err) == (0, "shotsearch: warning: no profile 'gone'; there is: default\n")
+    assert out.splitlines()[1] == f"  default             0 images  {data / 'index.db'}"  # none marked current
+    assert run("profiles", "--create", "gone")[0] == 0 and list_profiles() == ["gone"]
+    assert run("profiles")[1].splitlines()[2].startswith("* gone ")
+
+    monkeypatch.delenv("SHOTSEARCH_PROFILE")
+    (config / "config.json").write_text("{broken")
+    code, out, _ = run("profiles")
+    assert code == 0 and out.splitlines()[1].startswith("* default             ? images  (")
+    assert run("profiles", "--create", "home")[0] == 0 and list_profiles() == ["gone", "home"]
+    assert run("stats")[0] == 1  # a command that needs the index still says what is wrong
+
+
 def test_cli_errors_for_profiles(run, dirs):
     assert run("--profile", "nope", "stats") == (1, "", "shotsearch: error: no profile 'nope'; there is: default\n")
     code, _, err = run("index")

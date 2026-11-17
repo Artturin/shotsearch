@@ -339,7 +339,9 @@ def cmd_config(app: ShotSearch, args):
     return 0
 
 
-def cmd_profiles(app: ShotSearch, args):
+def cmd_profiles(_app: None, args):
+    """Opens no index of its own (needs_app=False): it must work while the selected profile is missing
+    or a config.json is broken, to show what there is and to make the profile."""
     if args.create:
         profile = create_profile(args.create, dry_run=args.dry_run)
         if args.dry_run:
@@ -348,19 +350,25 @@ def cmd_profiles(app: ShotSearch, args):
             print(f"created profile {profile.label} ({profile.config_dir}); use it with `{PROG} --profile "
                   f"{profile.label} ...`. It uses the default profile's categories and models until it has its own.")
         return 0
+    try:
+        current = resolve_profile(args.profile).name
+    except ShotsearchError as e:  # e.g. SHOTSEARCH_PROFILE names one that is gone: list them anyway
+        warn(error_message(e))
+        current = ...  # matches no profile
+    models = ModelManager()  # loads nothing: only the sizes are shown
     print(f"profiles ({config_dir() / 'profiles'}):")
     for name in [None, *list_profiles()]:
-        mark = "*" if name == app.profile.name else " "
+        mark = "*" if name == current else " "
         label = name or DEFAULT_PROFILE
         try:
-            other = app if name == app.profile.name else ShotSearch(models=app.models, profile=resolve_profile(name))
+            db = args.db if args.db_given and name == current else None  # --db stands in for the current one's
+            other = ShotSearch(db, models=models, profile=resolve_profile(name))
             try:
                 print(f"{mark} {label:<14} {other.stats().total:6} images  {tilde(str(other.db_path))}")
                 for folder in other.folders():
                     print(f"    folder  {tilde(str(folder))}")
             finally:
-                if other is not app:
-                    other.close()
+                other.close()
         except ShotsearchError as e:
             print(f"{mark} {label:<14}      ? images  ({e})")
     return 0
@@ -428,7 +436,7 @@ def build_parser():
     ap.add_argument("--profile", default=selected_profile_name(), metavar="NAME",
                     help="use this profile's index, categories and settings (env SHOTSEARCH_PROFILE; "
                          "see `profiles`)")
-    ap.set_defaults(db_given=False)
+    ap.set_defaults(db_given=False, needs_app=True)  # needs_app: open the index (open_app) for the command
     # --db and --profile are also accepted after the subcommand; SUPPRESS keeps an
     # absent one from overwriting the value parsed before it.
     common = argparse.ArgumentParser(add_help=False)
@@ -517,7 +525,7 @@ def build_parser():
     p = sub.add_parser("profiles", help="list the profiles (separate indexes), or --create one")
     p.add_argument("--create", metavar="NAME", help="make a new profile")
     p.add_argument("-n", "--dry-run", action="store_true")
-    p.set_defaults(func=cmd_profiles)
+    p.set_defaults(func=cmd_profiles, needs_app=False)
 
     p = sub.add_parser("prune", help="drop index entries whose file is gone (index does this too, "
                                      "and also recognises moved files)")
@@ -530,14 +538,14 @@ def build_parser():
 
     p = sub.add_parser("gui", help="open the graphical interface (needs the `gui` extra)")
     p.add_argument("--device", default=None, help=DEVICE_HELP)
-    p.set_defaults(func=cmd_gui)
+    p.set_defaults(func=cmd_gui, needs_app=False)  # it opens the profile itself
 
     p = sub.add_parser("tui", help="open the terminal interface (needs the `tui` extra)")
     p.add_argument("--device", default=None, help=DEVICE_HELP)
     p.add_argument("--images", choices=TUI_IMAGES, default=None,
                    help="how to draw images: auto (ask the terminal), kitty (kitty graphics protocol), "
                         "sixel, halfcell or unicode (default: env SHOTSEARCH_TUI_IMAGES, else auto)")
-    p.set_defaults(func=cmd_tui)
+    p.set_defaults(func=cmd_tui, needs_app=False)  # it opens the profile itself
     return ap
 
 
@@ -546,7 +554,8 @@ def main(argv=None):
 
     app = None
     try:
-        app = open_app(args)  # no connection or model yet: those are created on first use
+        if args.needs_app:  # no connection or model yet: those are created on first use
+            app = open_app(args)
         return args.func(app, args)
     except ShotsearchError as e:
         die(error_message(e))
