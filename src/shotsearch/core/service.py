@@ -74,6 +74,7 @@ class ShotSearch:
         self._settings_path = settings_path or self.profile.settings_path
         self._settings_inherit = default_profile().settings_path if inherits and not settings_path else None
         self.db = Database(Path(db_path) if db_path else self._configured_db())
+        self._vectors = search.VectorCache()  # the embeddings, kept between description searches
 
     def _configured_db(self) -> Path:
         if self.profile.is_default and os.environ.get("SHOTSEARCH_DB"):
@@ -99,6 +100,7 @@ class ShotSearch:
 
     def close(self):
         self.db.close_all()
+        self._vectors.clear()
 
     # -- settings ------------------------------------------------------------- #
 
@@ -145,7 +147,7 @@ class ShotSearch:
 
     def search(self, query: SearchQuery) -> list[SearchResult]:
         """Raises EmptyQueryError, UnknownCategoryError. Loads the embedding model unless mode is TEXT."""
-        return search.run_search(self.db.reader(), query, self.models)
+        return search.run_search(self.db.reader(), query, self.models, self._vectors)
 
     def indexed_categories(self) -> list[str]:
         """Categories that at least one indexed image has."""

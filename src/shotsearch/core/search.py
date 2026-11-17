@@ -1,11 +1,18 @@
 """Search: FTS5 over the OCR text, cosine similarity over embeddings, fused by reciprocal rank."""
 from __future__ import annotations
 
+import contextlib
+import threading
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
 from shotsearch.core.config import RRF_K, SEARCH_POOL
-from shotsearch.core.db import stored_model
 from shotsearch.core.errors import EmptyQueryError, UnknownCategoryError
 from shotsearch.core.models import ModelManager
 from shotsearch.core.types import HL_END, HL_START, SearchMode, SearchQuery, SearchResult
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 def fts_expr(query: str) -> str:
@@ -30,22 +37,84 @@ def text_search(con, query, limit, category):
     return [(r["id"], r["snip"]) for r in rows]
 
 
-def semantic_search(con, query, limit, category, models: ModelManager, min_sim=None):
+@dataclass(frozen=True)
+class Vectors:
+    """Every embedding in the index as one matrix, with each row's file id and category."""
+    model: str
+    ids: np.ndarray         # int64, one per row of `matrix`
+    matrix: np.ndarray      # float32, rows x dimensions
+    categories: np.ndarray  # object: str or None
+
+
+def load_vectors(con, model: str) -> Vectors:
+    """Read every embedding (about 3 kB each: 150 MB for 50,000 images)."""
     import numpy as np
-    model = stored_model(con)
-    if not model:
+    rows = con.execute("SELECT id, embedding, category FROM files WHERE embedding IS NOT NULL").fetchall()
+    ids = np.fromiter((r["id"] for r in rows), dtype=np.int64, count=len(rows))
+    matrix = (np.frombuffer(b"".join(r["embedding"] for r in rows), dtype=np.float32).reshape(len(rows), -1)
+              if rows else np.zeros((0, 0), dtype=np.float32))
+    categories = np.array([r["category"] for r in rows], dtype=object)
+    return Vectors(model, ids, matrix, categories)
+
+
+@contextlib.contextmanager
+def read_snapshot(con):
+    """One read transaction, so that everything read inside sees the same state of the index."""
+    if con.in_transaction:  # inside the caller's own
+        yield
+        return
+    con.execute("BEGIN")
+    try:
+        yield
+    finally:
+        if con.in_transaction:
+            con.execute("ROLLBACK")  # nothing was written
+
+
+class VectorCache:
+    """Keeps `load_vectors` between description searches, which otherwise read every embedding
+    each time (seconds for a large index). Kept while the index's model and generation stay the
+    same: triggers (db.SCHEMA) count every insert and delete in `files` and every change of an
+    embedding or category, by any process. An index without a generation (made by an older
+    version, read without being migrated) is read again for every search. Thread-safe."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._key: tuple[str, str] | None = None  # (generation, model)
+        self._vectors: Vectors | None = None
+
+    def get(self, con) -> Vectors | None:
+        """The index's vectors, or None if it has no embeddings model yet."""
+        with read_snapshot(con):  # the generation, the model and the rows must agree
+            meta = dict(con.execute("SELECT key, value FROM meta WHERE key IN ('generation', 'embed_model')"))
+            generation, model = meta.get("generation"), meta.get("embed_model")
+            if not model:
+                return None
+            with self._lock:
+                if generation is not None and self._key == (generation, model):
+                    return self._vectors
+                vectors = load_vectors(con, model)
+                self._key, self._vectors = ((generation, model), vectors) if generation is not None else (None, None)
+                return vectors
+
+    def clear(self):
+        with self._lock:
+            self._key = self._vectors = None
+
+
+def semantic_search(con, query, limit, category, models: ModelManager, min_sim=None,
+                    cache: VectorCache | None = None):
+    import numpy as np
+    vectors = (cache or VectorCache()).get(con)
+    if vectors is None:
         return []
-    cat_sql, cat_arg = (" AND category = ?", [category]) if category else ("", [])
-    rows = con.execute(f"SELECT id, embedding FROM files WHERE embedding IS NOT NULL{cat_sql}",
-                       cat_arg).fetchall()
-    if not rows:
+    rows = np.flatnonzero(vectors.categories == category) if category else np.arange(len(vectors.ids))
+    if not len(rows):
         return []
-    ids = np.array([r["id"] for r in rows])
-    mat = np.frombuffer(b"".join(r["embedding"] for r in rows), dtype=np.float32).reshape(len(rows), -1)
-    q = models.embedder(model).texts([query])[0]
-    sims = mat @ q
+    q = models.embedder(vectors.model).texts([query])[0]
+    sims = (vectors.matrix @ q)[rows]  # the category filter after the product: no copy of the matrix
     top = np.argsort(-sims)[:limit]
-    return [(int(ids[i]), float(sims[i])) for i in top if min_sim is None or sims[i] >= min_sim]
+    return [(int(vectors.ids[rows[i]]), float(sims[i])) for i in top if min_sim is None or sims[i] >= min_sim]
 
 
 def indexed_categories(con) -> list[str]:
@@ -61,7 +130,7 @@ def check_category(con, category: str | None):
         raise UnknownCategoryError(category, known)
 
 
-def run_search(con, query: SearchQuery, models: ModelManager) -> list[SearchResult]:
+def run_search(con, query: SearchQuery, models: ModelManager, cache: VectorCache | None = None) -> list[SearchResult]:
     check_category(con, query.category)
     text = query.text.strip()
     if not text:
@@ -74,7 +143,7 @@ def run_search(con, query: SearchQuery, models: ModelManager) -> list[SearchResu
     pool = max(SEARCH_POOL, query.limit)  # candidates per retriever; never fewer than asked for
     text_hits = [] if query.mode is SearchMode.SEMANTIC else text_search(con, text, pool, query.category)
     sem_hits = [] if query.mode is SearchMode.TEXT else semantic_search(
-        con, text, pool, query.category, models, query.min_sim)
+        con, text, pool, query.category, models, query.min_sim, cache)
 
     scores: dict[int, float] = {}
     snippets: dict[int, str | None] = {}

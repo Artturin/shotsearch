@@ -62,6 +62,19 @@ CREATE TRIGGER IF NOT EXISTS files_au AFTER UPDATE OF ocr_text, description ON f
     INSERT INTO files_fts(rowid, ocr_text, description)
     VALUES (new.id, new.ocr_text, new.description);
 END;
+-- meta.generation counts the changes that matter to description search (which rows there are, their
+-- embeddings and categories), made by any process, so a search can keep the embeddings it read until
+-- it changes (search.VectorCache). The row itself is added by _migrate; without it nothing is counted.
+CREATE TRIGGER IF NOT EXISTS files_generation_ai AFTER INSERT ON files BEGIN
+    UPDATE meta SET value = value + 1 WHERE key = 'generation';
+END;
+CREATE TRIGGER IF NOT EXISTS files_generation_ad AFTER DELETE ON files BEGIN
+    UPDATE meta SET value = value + 1 WHERE key = 'generation';
+END;
+CREATE TRIGGER IF NOT EXISTS files_generation_au AFTER UPDATE OF embedding, category ON files
+WHEN old.embedding IS NOT new.embedding OR old.category IS NOT new.category BEGIN
+    UPDATE meta SET value = value + 1 WHERE key = 'generation';
+END;
 """
 
 UPSERT = """
@@ -130,13 +143,15 @@ def ocr_settings_column(con) -> str:
 
 def _migrate(con):
     """Bring an index made by an older version up to the current schema. Read-write connections only."""
-    if has_column(con, "files", "ocr_settings"):
+    if has_column(con, "files", "ocr_settings") and get_meta(con, "generation") is not None:
         return
     try:
         con.execute("BEGIN IMMEDIATE")
         if not has_column(con, "files", "ocr_settings"):  # another process may have just done it
             con.execute("ALTER TABLE files ADD COLUMN ocr_settings TEXT")
             con.execute(f"UPDATE files SET ocr_settings = {LEGACY_OCR_SETTINGS}")
+        # counted by the files_generation_* triggers from here on (they exist: SCHEMA ran first)
+        con.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('generation', '0')")
         con.execute("COMMIT")
     except BaseException:
         if con.in_transaction:

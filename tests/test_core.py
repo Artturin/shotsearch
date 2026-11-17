@@ -497,6 +497,108 @@ def test_search_on_an_empty_index(app):
     assert not app.db_path.exists()
 
 
+def embedding_reads(app):
+    """How often searches on this thread read the embeddings, from now on."""
+    statements = []
+    app.db.reader().set_trace_callback(statements.append)
+    return lambda: sum(s.startswith("SELECT id, embedding") for s in statements)
+
+
+def test_description_search_keeps_the_embeddings_until_the_index_changes(indexed, pics, stubs):
+    """Reading every embedding for each search takes seconds for a large index: they are kept, and
+    read again only after a change to the index's rows, embeddings or categories (by anyone)."""
+    from shotsearch.core import ShotSearch
+
+    def describe(text, category=None, limit=10):
+        return names(indexed.search(SearchQuery(text, SearchMode.SEMANTIC, category=category, limit=limit)))
+
+    reads = embedding_reads(indexed)
+    first = describe("red")
+    assert describe("red") == first and describe("something green")[0] == "green.png"
+    assert describe("red", category="bluish") == ["blue.png"]  # filtered on the kept matrix
+    assert reads() == 1
+
+    (pics / "green.png").rename(pics / "moved.png")  # a move changes the path only: nothing to read again
+    indexed.index(opts(pics))
+    assert describe("something green")[0] == "moved.png" and reads() == 1
+
+    make_image(pics / "new.png", "blue", (11, 11))
+    indexed.index(opts(pics))
+    assert "new.png" in describe("blue") and reads() == 2
+
+    indexed.recategorize(categories={"warm": "a red picture", "greenish": "a green picture",
+                                     "bluish": "a blue picture"})
+    assert set(describe("red", category="warm")) == {"red1.png", "red2.png", "red3.png"} and reads() == 3
+
+    indexed.reembed("stub/model-v2")  # other vectors, two dimensions longer
+    assert describe("something green", limit=1) == ["moved.png"] and reads() == 4
+
+    (pics / "new.png").unlink()
+    indexed.prune()
+    assert "new.png" not in describe("blue") and reads() == 5
+
+    other = ShotSearch(indexed.db_path, models=stubs.manager(), categories_path=indexed.categories_path)
+    make_image(pics / "other.png", "green", (12, 12))
+    other.index(opts(pics))  # another instance (or process) writes to the same index
+    other.close()
+    assert "other.png" in describe("something green") and reads() == 6
+
+
+def test_a_search_reads_the_model_and_the_embeddings_from_one_state_of_the_index(indexed, monkeypatch):
+    """A re-embed's switch-over commits the new model and every new embedding at once. A search that
+    read the model before it and the embeddings after it paired one model's query vector with the
+    other model's vectors (here of another length: the product fails)."""
+    from shotsearch.core import search as search_module
+
+    load_vectors = search_module.load_vectors
+
+    def switch_over_meanwhile(con, model):
+        other = sqlite3.connect(indexed.db_path)
+        with other:
+            other.execute("UPDATE files SET embedding = zeroblob(40) WHERE embedding IS NOT NULL")  # 10 floats
+            other.execute("UPDATE meta SET value = 'stub/model-v2' WHERE key = 'embed_model'")
+        other.close()
+        return load_vectors(con, model)
+
+    monkeypatch.setattr(search_module, "load_vectors", switch_over_meanwhile)
+    assert names(indexed.search(SearchQuery("something green", SearchMode.SEMANTIC, limit=1))) == ["green.png"]
+
+
+def test_an_index_without_a_generation_is_read_for_every_search(indexed):
+    """An index from an older version that is only read (never migrated) cannot tell whether it
+    changed: its embeddings are read again for every search."""
+    con = sqlite3.connect(indexed.db_path)
+    with con:
+        con.execute("DELETE FROM meta WHERE key = 'generation'")
+    con.close()
+    reads = embedding_reads(indexed)
+    for _ in range(2):
+        assert names(indexed.search(SearchQuery("something green", SearchMode.SEMANTIC, limit=1))) == ["green.png"]
+    assert reads() == 2
+
+
+def test_migration_adds_the_generation_and_its_triggers(indexed, pics):
+    from shotsearch.core import ShotSearch
+    from shotsearch.core.db import get_meta
+
+    con = sqlite3.connect(indexed.db_path)
+    with con:  # as made by a version before the generation existed
+        for name, in con.execute("SELECT name FROM sqlite_master WHERE name LIKE 'files_generation_%'").fetchall():
+            con.execute(f"DROP TRIGGER {name}")
+        con.execute("DELETE FROM meta WHERE key = 'generation'")
+    con.close()
+    later = ShotSearch(indexed.db_path, models=indexed.models, categories_path=indexed.categories_path)
+    try:
+        assert get_meta(later.db.reader(), "generation") is None  # reading migrates nothing
+        writer = later.db.writer()
+        assert get_meta(writer, "generation") == "0"
+        make_image(pics / "new.png", "blue", (11, 11))
+        later.index(opts(pics))
+        assert get_meta(later.db.reader(), "generation") == "1"  # one insert
+    finally:
+        later.close()
+
+
 def test_text_search_limit_above_pool(app, tmp_path):
     from shotsearch.core.config import SEARCH_POOL
     con = app.db.writer()
