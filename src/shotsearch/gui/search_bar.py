@@ -4,14 +4,8 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QWidget
 
+from shotsearch.common.text import DEFAULT_LIMIT, MODES
 from shotsearch.core import SearchMode, SearchQuery
-
-MODES = (
-    ("Hybrid", SearchMode.HYBRID, "Text in the image and what it shows, combined"),
-    ("Text", SearchMode.TEXT, "Only the text in the image (instant, no model)"),
-    ("Description", SearchMode.SEMANTIC, "Only what the image shows"),
-)
-DEFAULT_LIMIT = 50
 
 
 class SearchBar(QWidget):

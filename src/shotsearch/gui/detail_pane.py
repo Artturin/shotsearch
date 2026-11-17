@@ -18,9 +18,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from shotsearch.core import ImageRecord, NotIndexedError, SearchResult, ShotSearch
+from shotsearch.common.overview import lookup
+from shotsearch.common.text import category_label, match_label
+from shotsearch.core import ImageRecord, SearchResult, ShotSearch
 from shotsearch.gui.images import decode_scaled
-from shotsearch.gui.results import category_label, match_label
 from shotsearch.gui.workers import Task, TaskRunner
 
 PREVIEW_MAX = 2048  # device pixels on the longer side; enough for a pane on a 4K output
@@ -35,11 +36,7 @@ class Detail:
 
 
 def load_detail(core: ShotSearch, path: str) -> Detail:
-    try:
-        record = core.get_image(path)
-    except NotIndexedError:
-        record = None
-    return Detail(path, record, decode_scaled(path, PREVIEW_MAX, PREVIEW_MAX))
+    return Detail(path, lookup(core, path), decode_scaled(path, PREVIEW_MAX, PREVIEW_MAX))
 
 
 class ImagePreview(QWidget):

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import functools
 import json
-from dataclasses import dataclass
 
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
@@ -27,95 +26,23 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from shotsearch.common.actions import SettingsOutcome, apply_settings, preview_settings
+from shotsearch.common.text import describe_settings
 from shotsearch.core import (
     KNOWN_MODELS,
     CancelToken,
     OcrModelChoice,
-    Pending,
     ProgressEvent,
-    ReembedReport,
     Settings,
-    SettingsDiff,
     ShotSearch,
     ShotsearchError,
     Stage,
     available_ocr_models,
-    default_jobs,
     ocr_model_params,
 )
 from shotsearch.gui.workers import Task, TaskRunner
 
 DEVICES = ("auto", "cpu", "cuda")
-
-
-@dataclass
-class SettingsOutcome:
-    """A dry run or an applied change: the file's diff and what it means for the index."""
-    diff: SettingsDiff
-    reembed: ReembedReport | None  # None: no embedding model is set, the index keeps its own
-    pending: Pending               # what in the index lags behind these settings
-
-
-def preview_settings(core: ShotSearch, settings: Settings) -> SettingsOutcome:
-    """Dry run of everything Apply would do; writes nothing. Runs on a reader thread."""
-    diff = core.write_settings(settings, dry_run=True)
-    reembed = core.reembed(settings.embedding_model, dry_run=True) if settings.embedding_model else None
-    return SettingsOutcome(diff, reembed, core.pending(settings=settings))
-
-
-def apply_settings(core: ShotSearch, settings: Settings, cancel: CancelToken, progress=None) -> SettingsOutcome:
-    """Write config.json, switch the device, and re-embed if the model changed. Runs on the writer thread."""
-    diff = core.write_settings(settings)
-    core.models.set_device(settings.device)
-    reembed = None
-    if settings.embedding_model:
-        reembed = core.reembed(settings.embedding_model, jobs=default_jobs(), progress=progress, cancel=cancel)
-    return SettingsOutcome(diff, reembed, core.pending())
-
-
-def describe(outcome: SettingsOutcome) -> str:
-    diff, reembed, pending = outcome.diff, outcome.reembed, outcome.pending
-    dry = diff.dry_run
-    lines = ["Preview: nothing has been written." if dry else f"Wrote {diff.path}."]
-    for key, (old, new) in diff.changed.items():
-        lines.append(f"  {key}: {_show(old)}  ->  {_show(new)}")
-    if not diff.changed:
-        lines.append("The settings themselves are unchanged.")
-    if "db" in diff.changed:
-        lines.append("The profile " + ("would be" if dry else "is") + " reopened on that index file. "
-                     "The old file stays where it is; nothing is copied.")
-
-    if reembed is not None and reembed.needed:
-        if dry:
-            lines.append(f"The index would switch from {reembed.model_from} to {reembed.model_to}: "
-                         f"{reembed.to_embed} image(s) to embed again, the text is kept.")
-            if reembed.staged:
-                lines.append(f"  {reembed.staged} image(s) are already done from an interrupted run.")
-            if reembed.missing:
-                lines.append(f"  {len(reembed.missing)} image(s) are missing from disk and would lose their "
-                             "embedding (they are still found by text).")
-            lines.append("  A model that is not on this computer yet is downloaded first.")
-        elif reembed.applied:
-            lines.append(f"The index now uses {reembed.model_to}: "
-                         f"embedded {reembed.embedded + reembed.staged} image(s).")
-            if reembed.missing:
-                lines.append(f"  {len(reembed.missing)} image(s) are missing from disk and have no embedding now.")
-            if reembed.errors:
-                lines.append(f"  {reembed.errors} image(s) could not be embedded.")
-        else:
-            lines.append(f"Cancelled after {reembed.embedded} image(s). They are kept: Apply again to continue. "
-                         f"Search still uses {reembed.model_from}.")
-    if pending.stale_ocr:
-        would = "would have" if dry else "have"
-        lines.append(f"{pending.stale_ocr} image(s) {would} text from other OCR settings. To redo them, tick "
-                     "“Redo text with the current OCR settings” in the index panel.")
-    return "\n".join(lines)
-
-
-def _show(value) -> str:
-    if value is None:
-        return "(not set)"
-    return json.dumps(value, ensure_ascii=False) if isinstance(value, dict | list) else str(value)
 
 
 class SettingsDialog(QDialog):
@@ -415,7 +342,7 @@ class SettingsDialog(QDialog):
             return
         self._set_busy(False)
         self.progress_bar.setValue(0)
-        self.preview_edit.setPlainText(describe(outcome))
+        self.preview_edit.setPlainText(describe_settings(outcome))
 
     @Slot(int, object)
     def on_applied(self, request: int, outcome: SettingsOutcome):
@@ -426,7 +353,7 @@ class SettingsDialog(QDialog):
         self._set_busy(False)
         done = outcome.reembed is None or not outcome.reembed.cancelled
         self.progress_bar.setValue(self.progress_bar.maximum() if done else self.progress_bar.value())
-        self.preview_edit.setPlainText(describe(outcome))
+        self.preview_edit.setPlainText(describe_settings(outcome))
         self.set_index_model(outcome.pending.index_model)
 
     @Slot(int, object)

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import functools
-from dataclasses import dataclass
 
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
@@ -20,68 +19,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from shotsearch.common.actions import CategoriesOutcome, apply_categories, preview_categories
+from shotsearch.common.categories import categories_from_rows
+from shotsearch.common.text import describe_categories
 from shotsearch.core import (
     DEFAULT_CATEGORIES,
     CancelToken,
-    CategoriesDiff,
-    NoEmbeddingsError,
-    RecategorizePlan,
     ShotSearch,
     ShotsearchError,
 )
 from shotsearch.gui.workers import Task, TaskRunner
-
-
-@dataclass
-class CategoriesOutcome:
-    """A dry run or an applied change: the file's diff and the images' re-labelling."""
-    diff: CategoriesDiff
-    plan: RecategorizePlan | None  # None: nothing is indexed yet, so there is nothing to re-label
-
-
-def preview_categories(core: ShotSearch, categories: dict[str, str]) -> CategoriesOutcome:
-    """Dry run of both steps; writes nothing. Runs on a reader thread."""
-    diff = core.write_categories(categories, dry_run=True)
-    try:
-        plan = core.recategorize(dry_run=True, categories=categories)
-    except NoEmbeddingsError:
-        plan = None
-    return CategoriesOutcome(diff, plan)
-
-
-def apply_categories(core: ShotSearch, categories: dict[str, str], cancel: CancelToken) -> CategoriesOutcome:
-    """Write categories.json, then re-label every image. Runs on the writer thread."""
-    diff = core.write_categories(categories)
-    try:
-        plan = core.recategorize(cancel=cancel)
-    except NoEmbeddingsError:
-        plan = None
-    return CategoriesOutcome(diff, plan)
-
-
-def describe(outcome: CategoriesOutcome) -> str:
-    diff, plan = outcome.diff, outcome.plan
-    would = "would be " if diff.dry_run else ""
-    lines = ["Preview: nothing has been written." if diff.dry_run else f"Wrote {diff.path}."]
-    if not diff.existed:
-        lines.append(f"{diff.path} {would}created.")
-    for name, prompt in diff.added.items():
-        lines.append(f"  + {name}: {prompt}")
-    for name, prompt in diff.removed.items():
-        lines.append(f"  - {name}: {prompt}")
-    for name, (old, new) in diff.changed.items():
-        lines.append(f"  ~ {name}: {old}  ->  {new}")
-    if not (diff.added or diff.removed or diff.changed):
-        lines.append("The category list itself is unchanged.")
-    if plan is None:
-        lines.append("No images are indexed yet, so there is nothing to re-label.")
-    elif plan.cancelled:
-        lines.append("Cancelled before the images were re-labelled.")
-    else:
-        verb = "would change" if plan.dry_run else "changed"
-        lines.append(f"{plan.changed} of {plan.total} image(s) {verb} category.")
-        lines += [f"  {c.old or '-'} -> {c.new}: {c.count}" for c in plan.changes]
-    return "\n".join(lines)
 
 
 class CategoriesDialog(QDialog):
@@ -171,20 +118,10 @@ class CategoriesDialog(QDialog):
 
     def categories(self) -> dict[str, str]:
         """The table's contents. Raises ValueError with a message for the user if they are unusable."""
-        categories: dict[str, str] = {}
-        for row in range(self.table.rowCount()):
-            name = (self.table.item(row, 0).text() if self.table.item(row, 0) else "").strip()
-            prompt = (self.table.item(row, 1).text() if self.table.item(row, 1) else "").strip()
-            if not name and not prompt:
-                continue  # an empty row is just ignored
-            if not name or not prompt:
-                raise ValueError(f"Row {row + 1} needs both a name and a prompt.")
-            if name in categories:
-                raise ValueError(f"The name “{name}” is used twice.")
-            categories[name] = prompt
-        if not categories:
-            raise ValueError("At least one category is needed.")
-        return categories
+        def cell(row: int, column: int) -> str:
+            item = self.table.item(row, column)
+            return item.text() if item else ""
+        return categories_from_rows([(cell(row, 0), cell(row, 1)) for row in range(self.table.rowCount())])
 
     def _set_busy(self, busy: bool):
         for widget in (self.table, self.add_button, self.remove_button, self.defaults_button, self.preview_button,
@@ -239,7 +176,7 @@ class CategoriesDialog(QDialog):
         if request != self._request:
             return
         self._set_busy(False)
-        self.preview_edit.setPlainText(describe(outcome))
+        self.preview_edit.setPlainText(describe_categories(outcome))
 
     @Slot(int, object)
     def on_applied(self, request: int, outcome: CategoriesOutcome):
@@ -248,7 +185,7 @@ class CategoriesDialog(QDialog):
         if request != self._request:
             return
         self._set_busy(False)
-        self.preview_edit.setPlainText(describe(outcome))
+        self.preview_edit.setPlainText(describe_categories(outcome))
 
     @Slot(int, object)
     def on_task_failed(self, request: int, error: Exception):

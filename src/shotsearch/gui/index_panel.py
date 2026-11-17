@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import functools
-from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, Slot
@@ -21,52 +20,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from shotsearch.common.actions import run_index
+from shotsearch.common.text import progress_text, summarize_index
 from shotsearch.core import CancelToken, IndexOptions, IndexReport, ProgressEvent, ShotSearch, Stage
 from shotsearch.gui.workers import Task, TaskRunner
 
 MAX_RECENT_FOLDERS = 10
-
-
-def run_index(core: ShotSearch, opts: IndexOptions, *, dry_run: bool, remember: bool, cancel: CancelToken,
-              progress=None) -> IndexReport:
-    """Index, then (if asked, and the run was a real one) add the folder to the profile's "folders".
-    Runs on the writer thread."""
-    report = core.index(opts, dry_run=dry_run, progress=progress, cancel=cancel)
-    if remember and not dry_run and report.plan is not None and opts.paths:
-        settings = core.settings()
-        new = [str(p) for p in opts.paths if str(p) not in settings.folders]
-        if new:
-            core.write_settings(replace(settings, folders=(*settings.folders, *new)))
-    return report
-
-
-def summarize(report: IndexReport, keep_missing: bool) -> str:
-    """The outcome of an index run in words, for the summary box."""
-    plan = report.plan
-    if plan is None:
-        return "Cancelled while scanning. Nothing was changed."
-    missing = "kept" if keep_missing else "removed from the index"
-    lines = [
-        f"{len(plan.analyse):6} to analyse (new or changed)",
-        f"{len(plan.moved):6} moved or renamed (analysis reused)",
-        f"{plan.duplicates:6} duplicates (analysis copied)",
-        f"{len(plan.touched):6} touched (same content, new date)",
-        f"{len(plan.missing):6} missing from disk ({missing})",
-        f"{plan.unchanged:6} unchanged",
-    ]
-    if report.dry_run:
-        head = "Dry run: this is what indexing would do. Nothing was written."
-        if plan.analyse:
-            lines.append(f"Would load OCR and {plan.model} to analyse {len(plan.analyse)} image(s).")
-    elif report.cancelled:
-        head = (f"Cancelled. {report.analysed} of {len(plan.analyse)} image(s) were analysed and are kept; "
-                "run it again to continue.")
-    else:
-        head = f"Done. Analysed {report.analysed} image(s)."
-    if report.errors:
-        lines.append(f"{report.errors} image(s) failed; tick “Retry failed” to try them again.")
-    lines += plan.warnings
-    return "\n".join([head, *lines])
 
 
 class IndexPanel(QWidget):
@@ -276,17 +235,14 @@ class IndexPanel(QWidget):
     def on_progress(self, run: int, event: ProgressEvent):
         if run != self._run or not self.is_running():
             return
-        if event.stage is Stage.SCAN:
+        if event.stage in (Stage.SCAN, Stage.MODELS):
             self.progress_bar.setRange(0, 0)
-            self._show_file(f"Scanning… {event.current} files  {event.path}")
-        elif event.stage is Stage.MODELS:
-            self.progress_bar.setRange(0, 0)
-            self._show_file("Loading models…")
+            self._show_file(progress_text(event))
         elif event.stage is Stage.ANALYSE:
             self.progress_bar.setRange(0, max(event.total, 1))
             self.progress_bar.setValue(event.current)
             if event.path and not self._cancel.cancelled:
-                self._show_file(f"{event.current}/{event.total}  {event.path}")
+                self._show_file(progress_text(event))
         self.progress_reported.emit(event)
 
     def _finish(self, text: str, complete: bool):
@@ -302,7 +258,7 @@ class IndexPanel(QWidget):
     def on_finished(self, run: int, report: IndexReport):
         if run != self._run:
             return
-        self._finish(summarize(report, self._keep_missing), complete=not report.cancelled)
+        self._finish(summarize_index(report, self._keep_missing), complete=not report.cancelled)
         if report.plan is not None and not report.dry_run and self.folder() and not self.all_folders_check.isChecked():
             self._remember_folder(self.folder())
         self.finished.emit(report)

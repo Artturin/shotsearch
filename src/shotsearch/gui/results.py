@@ -26,25 +26,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from shotsearch.common.text import category_label, match_label
 from shotsearch.core import SearchResult
 from shotsearch.gui.thumbnails import ThumbnailLoader
 
 ModelIndex = QModelIndex | QPersistentModelIndex
-
-
-def category_label(result: SearchResult) -> str:
-    """Category and how clearly it won, e.g. "meme 0.81"."""
-    return f"{result.category or '?'} {result.category_score or 0:.2f}"
-
-
-def match_label(result: SearchResult) -> str:
-    """What the search knows about this hit: its fused score and, if any, the cosine similarity."""
-    parts = []
-    if result.score:
-        parts.append(f"score {result.score:.4f}")
-    if result.similarity is not None:
-        parts.append(f"similarity {result.similarity:.3f}")
-    return " · ".join(parts)
 
 
 class ResultsModel(QAbstractListModel):

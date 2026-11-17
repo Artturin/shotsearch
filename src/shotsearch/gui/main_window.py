@@ -3,66 +3,38 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QModelIndex, QSettings, QSize, Qt, QUrl, Slot
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import QDockWidget, QInputDialog, QLabel, QMainWindow, QSplitter, QVBoxLayout, QWidget
 
+from shotsearch.common.actions import CategoriesOutcome, SettingsOutcome
+from shotsearch.common.overview import Overview, load_overview
+from shotsearch.common.text import model_status_text, stats_text
 from shotsearch.core import (
     DEFAULT_PROFILE,
     EmptyQueryError,
     IndexReport,
-    ModelState,
     ModelStatus,
-    Pending,
     SearchMode,
     SearchQuery,
     SearchResult,
     ShotSearch,
     ShotsearchError,
-    Stats,
     create_profile,
     list_profiles,
 )
-from shotsearch.gui.categories_dialog import CategoriesDialog, CategoriesOutcome
+from shotsearch.gui.categories_dialog import CategoriesDialog
 from shotsearch.gui.detail_pane import DetailPane
 from shotsearch.gui.index_panel import IndexPanel
 from shotsearch.gui.results import ResultsModel, ResultsView
 from shotsearch.gui.search_bar import SearchBar
-from shotsearch.gui.settings_dialog import SettingsDialog, SettingsOutcome
+from shotsearch.gui.settings_dialog import SettingsDialog
 from shotsearch.gui.thumbnails import ThumbnailLoader
 from shotsearch.gui.workers import ModelStatusBridge, Task, TaskRunner
 
 THUMBNAIL_SIZE = QSize(176, 176)  # logical pixels
-
-
-@dataclass
-class Overview:
-    """What the status bar and the category filter show; gathered on a worker thread."""
-    stats: Stats
-    categories: list[str]
-    stale: bool                     # categories.json changed since the images were labelled
-    pending: Pending | None = None  # what lags behind config.json; None if that could not be read
-    folders: list[str] = field(default_factory=list)  # the profile's "folders"
-    problem: str = ""               # e.g. an unreadable categories.json or config.json
-
-
-def load_overview(core: ShotSearch) -> Overview:
-    overview = Overview(core.stats(), core.indexed_categories(), stale=False)
-    problems = []
-    try:
-        overview.stale = core.categories_stale()
-    except ShotsearchError as e:
-        problems.append(str(e))
-    try:
-        overview.pending = core.pending()
-        overview.folders = [str(f) for f in core.folders()]
-    except ShotsearchError as e:
-        problems.append(str(e))
-    overview.problem = "\n".join(problems)
-    return overview
 
 
 def window_title(core: ShotSearch) -> str:
@@ -71,16 +43,6 @@ def window_title(core: ShotSearch) -> str:
 
 
 OpenProfile = Callable[[str | None], ShotSearch]
-
-
-def model_status_text(status: ModelStatus) -> str:
-    if status.state is ModelState.NOT_LOADED:
-        return "Model: not loaded"
-    if status.state is ModelState.LOADING:
-        return f"Model: {'downloading' if status.downloading else 'loading'} {status.model}…"
-    if status.state is ModelState.READY:
-        return "Model: ready"
-    return "Model: failed"
 
 
 class MainWindow(QMainWindow):
@@ -474,18 +436,7 @@ class MainWindow(QMainWindow):
         st = overview.stats
         pending = overview.pending
         self._index_model = pending.index_model if pending else st.model
-        text = f"{st.total} images · {st.with_text} with text"
-        if st.errors:
-            text += f" · {st.errors} failed"
-        if overview.stale:
-            text += " · categories changed: recategorize"
-        if pending and pending.model_change:
-            text += " · model change pending: apply it in Settings"
-        if pending and pending.stale_ocr:
-            text += f" · {pending.stale_ocr} with text from other OCR settings"
-        if overview.problem:
-            text += " · a settings file is not usable"
-        self.stats_label.setText(text)
+        self.stats_label.setText(stats_text(overview))
         self.stats_label.setToolTip(overview.problem or f"{st.db_path}\nmodel: {st.model or '-'}")
         self.search_bar.set_categories(overview.categories)
         self.index_panel.set_profile_folders(overview.folders)
