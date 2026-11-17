@@ -641,7 +641,7 @@ class ProfilesScreen(SubScreen):
 
     async def on_input_submitted(self, event: Input.Submitted):
         name = event.value.strip()
-        if not name:
+        if not name or self.app.refuse_while_writing("switching profile"):
             return
         try:
             create_profile(name)

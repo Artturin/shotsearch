@@ -323,14 +323,20 @@ class ShotSearchApp(Tasks, App):
         """Take the write slot for `what` ("indexing") and return its token, or say why not and
         return None. One write at a time: two writers would wait on each other's locks and fail
         with "database is locked", or one would miss what the other wrote. Use Tasks.run_task(write=…)."""
-        if self.writing is not None:
-            self.notify(f"Wait until {self.writing} has finished (or cancel it) before {what}.",
-                        severity="warning", markup=False)
+        if self.refuse_while_writing(what):
             return None
         self._write_token += 1
         self.writing = what
         self._update_status()
         return self._write_token
+
+    def refuse_while_writing(self, what: str) -> bool:
+        """If a write is running, say that `what` has to wait for it and return True."""
+        if self.writing is None:
+            return False
+        self.notify(f"Wait until {self.writing} has finished (or cancel it) before {what}.",
+                    severity="warning", markup=False)
+        return True
 
     def on_write_done(self, message: WriteDone):
         if message.token == self._write_token:
@@ -383,6 +389,8 @@ class ShotSearchApp(Tasks, App):
         if self._open_profile is None:
             self.notify("Profiles cannot be switched in this session", severity="error", markup=False)
             return False
+        if self.refuse_while_writing("switching profile"):
+            return False  # waiting here would leave the profiles screen stuck without a word
         try:
             core = self._open_profile(name)
         except ShotsearchError as e:

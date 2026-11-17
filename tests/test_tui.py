@@ -676,6 +676,73 @@ def test_categories_cannot_be_applied_while_an_index_run_goes_on(indexed, pics, 
     drive(scenario)
 
 
+def test_a_profile_cannot_be_switched_or_made_while_a_write_runs(indexed, stubs, monkeypatch):
+    """Switching would have to wait for the write (the old index is closed after it), leaving the
+    profiles screen stuck without a word: it is refused instead, like a second write."""
+    import threading as _threading
+
+    from conftest import StubEmbedder
+    from textual.widgets import Input as _Input
+    from textual.widgets import OptionList
+
+    from shotsearch.core import Settings, create_profile, list_profiles, resolve_profile
+
+    started, release = _threading.Event(), _threading.Event()
+    original = StubEmbedder.images
+
+    def gated(self, images):
+        started.set()
+        release.wait(10)
+        return original(self, images)
+
+    monkeypatch.setattr(StubEmbedder, "images", gated)
+    create_profile("work")
+    indexed.write_settings(Settings(embedding_model="stub/model-v2"))
+    opened = []
+
+    def open_profile(name, db=None):
+        core = ShotSearch(db, models=indexed.models, profile=resolve_profile(name))
+        opened.append(core)
+        return core
+
+    async def scenario():
+        app = ShotSearchApp(indexed, open_profile=open_profile)
+        async with app.run_test(size=SIZE) as pilot:
+            screen = await open_screen(pilot, "m", "ModelsScreen")
+            await pilot.press("r")
+            await until(pilot, lambda: screen.armed == "reembed")
+            await pilot.press("enter")
+            await until(pilot, started.is_set)
+            await pilot.press("escape")
+            await until(pilot, lambda: app.screen is app.main)
+
+            screen = await open_screen(pilot, "p", "ProfilesScreen")
+            options = screen.query_one("#profiles", OptionList)
+            await until(pilot, lambda: options.option_count == 2)
+            options.highlighted = 1
+            await pilot.press("enter")
+            wait = ("Wait until re-embedding has finished (or cancel it) before switching profile.", "warning")
+            assert notes(app)[-1] == wait
+            assert app.core is indexed and app.screen is screen
+
+            screen.query_one("#new-profile", _Input).value = "fresh"
+            screen.query_one("#new-profile", _Input).focus()
+            await pilot.press("enter")
+            assert notes(app)[-1] == wait and list_profiles() == ["work"]  # not made either
+
+            release.set()
+            await until(pilot, lambda: app.writing is None)
+            options.focus()
+            options.highlighted = 1
+            await pilot.press("enter")
+            await until(pilot, lambda: app.core.profile.label == "work")
+    try:
+        drive(scenario)
+    finally:
+        for core in opened:
+            core.close()
+
+
 def test_redo_ocr_says_everything_it_will_do_and_removes_nothing(indexed, pics, stubs):
     """Before the fix the preview counted new files as "analysed again" and the run, a normal index
     run, also deleted the entries of files that were gone, which the preview never mentioned."""
