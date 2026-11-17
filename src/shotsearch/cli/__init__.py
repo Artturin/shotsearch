@@ -56,6 +56,9 @@ from shotsearch.core import (
 DEVICE_HELP = "torch device: auto, cpu, cuda (default: config.json, else auto)"
 GUI_MISSING = ("the GUI needs PySide6, which is not installed. Install the `gui` extra: "
                "`uv sync --extra gui`, or `pip install 'shotsearch[gui]'`")
+TUI_MISSING = ("the TUI needs Textual and textual-image, which are not installed. Install the `tui` extra: "
+               "`uv sync --extra tui`, or `pip install 'shotsearch[tui]'`")
+TUI_IMAGES = ("auto", "kitty", "sixel", "halfcell", "unicode")
 
 
 def error_message(e: ShotsearchError) -> str:
@@ -356,6 +359,18 @@ def cmd_gui(_app: ShotSearch, args):
     return run(db_path=args.db if args.db_given else None, device=args.device, profile=args.profile)
 
 
+def cmd_tui(_app: ShotSearch, args):
+    try:
+        # importing it asks the terminal what graphics it supports: must happen before the app starts
+        from shotsearch.tui import run
+    except ImportError as e:
+        if (e.name or "").split(".")[0] not in ("textual", "textual_image"):
+            raise
+        die(TUI_MISSING)
+    return run(db_path=args.db if args.db_given else None, device=args.device, profile=args.profile,
+               images=args.images)
+
+
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
@@ -495,6 +510,13 @@ def build_parser():
     p = sub.add_parser("gui", help="open the graphical interface (needs the `gui` extra)")
     p.add_argument("--device", default=None, help=DEVICE_HELP)
     p.set_defaults(func=cmd_gui)
+
+    p = sub.add_parser("tui", help="open the terminal interface (needs the `tui` extra)")
+    p.add_argument("--device", default=None, help=DEVICE_HELP)
+    p.add_argument("--images", choices=TUI_IMAGES, default=None,
+                   help="how to draw images: auto (ask the terminal), kitty (kitty graphics protocol), "
+                        "sixel, halfcell or unicode (default: env SHOTSEARCH_TUI_IMAGES, else auto)")
+    p.set_defaults(func=cmd_tui)
     return ap
 
 

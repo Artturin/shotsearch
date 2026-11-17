@@ -217,3 +217,24 @@ def test_gui_subcommand_starts_the_gui_with_the_chosen_index(run, monkeypatch, t
     monkeypatch.setattr(gui, "run", lambda **kw: started.append(kw) or 0)
     assert run("gui", "--device", "cpu") == (0, "", "")
     assert started == [{"db_path": tmp_path / "index.db", "device": "cpu", "profile": None}]
+
+
+def test_tui_without_the_extra_explains_what_to_install(run, monkeypatch):
+    for name in list(sys.modules):
+        if name == "shotsearch.tui" or name.startswith("shotsearch.tui."):
+            monkeypatch.delitem(sys.modules, name)
+        elif name.split(".")[0] in ("textual", "textual_image"):
+            monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.setitem(sys.modules, "textual", None)
+    code, out, err = run("tui")
+    assert code == 1 and out == ""
+    assert err.startswith("shotsearch: error: the TUI needs Textual") and "uv sync --extra tui" in err
+
+
+def test_tui_subcommand_starts_the_tui_with_the_chosen_index(run, monkeypatch, tmp_path):
+    tui = pytest.importorskip("shotsearch.tui")
+    started = []
+    monkeypatch.setattr(tui, "run", lambda **kw: started.append(kw) or 0)
+    assert run("tui", "--device", "cpu", "--images", "kitty") == (0, "", "")
+    assert started == [{"db_path": tmp_path / "index.db", "device": "cpu", "profile": None, "images": "kitty"}]
+    assert run("tui", "--images", "bogus")[0] == 2  # a usage error
