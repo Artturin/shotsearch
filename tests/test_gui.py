@@ -5,20 +5,31 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import Stubs, make_image
+from conftest import StubEmbedder, Stubs, make_image
 
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 
-from PySide6.QtCore import QLoggingCategory, QSettings, QSize, Qt, QUrl
+from PySide6.QtCore import QLoggingCategory, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QKeySequence, QPixmap
 from PySide6.QtWidgets import QListView
 
-from shotsearch.core import IndexOptions, ModelState, SearchMode, SearchQuery, ShotSearch, Stage
+from shotsearch.core import (
+    DEFAULT_MODEL,
+    IndexOptions,
+    ModelState,
+    SearchMode,
+    SearchQuery,
+    Settings,
+    ShotSearch,
+    Stage,
+    ocr_model_params,
+)
 from shotsearch.gui import MainWindow
 from shotsearch.gui.app import configure_platform, quiet_known_qt_noise
 from shotsearch.gui.categories_dialog import CategoriesDialog
 from shotsearch.gui.images import decode_thumbnail
+from shotsearch.gui.settings_dialog import SettingsDialog
 from shotsearch.gui.thumbnails import LruCache
 
 WAIT = 5000  # ms; generous, the stubs answer in milliseconds
@@ -507,6 +518,181 @@ def test_categories_dialog_rejects_unusable_tables(qtbot, indexed_window, app):
     qtbot.mouseClick(dialog.remove_button, Qt.MouseButton.LeftButton)
     assert dialog.categories() == {"a": "one"}
     assert app.categories_path.read_text() == original and indexed_window.runner.active_count == 0
+
+
+# --------------------------------------------------------------------------- #
+# settings (models)
+# --------------------------------------------------------------------------- #
+
+V2 = "stub/model-v2"
+
+
+def settings_dialog(window, app):
+    dialog = SettingsDialog(app, window.runner, window)
+    dialog.applied.connect(window.on_settings_applied)
+    dialog.set_index_model(DEFAULT_MODEL)
+    return dialog
+
+
+@pytest.fixture
+def gated_v2(monkeypatch):
+    """Embedding with the V2 stub model blocks until released, so a test can act while it runs."""
+    started, release = threading.Event(), threading.Event()
+    original = StubEmbedder.images
+
+    def images(self, batch):
+        if self.name == V2:
+            started.set()
+            release.wait(5)
+        return original(self, batch)
+
+    monkeypatch.setattr(StubEmbedder, "images", images)
+    return started, release
+
+
+def test_settings_dialog_form_round_trip(qtbot, indexed_window, app):
+    dialog = settings_dialog(indexed_window, app)
+    assert dialog.settings() == Settings()  # no config.json: the defaults
+    assert dialog.ocr_version_combo.currentData() is None
+    assert not dialog.ocr_size_combo.isEnabled() and not dialog.ocr_lang_combo.isEnabled()
+    assert dialog.index_model_label.text() == f"The index was built with {DEFAULT_MODEL}."
+
+    ocr = {**ocr_model_params("PP-OCRv5", "mobile", "korean"), "Global.max_side_len": 4000}
+    dialog.set_settings(Settings(V2, "cpu", ocr))
+    assert (dialog.model_combo.currentText(), dialog.device_combo.currentText()) == (V2, "cpu")
+    assert (dialog.ocr_version_combo.currentData(), dialog.ocr_size_combo.currentData(),
+            dialog.ocr_lang_combo.currentData()) == ("PP-OCRv5", "mobile", "korean")
+    assert dialog.ocr_extra_edit.text() == '{"Global.max_side_len": 4000}'
+    assert dialog.ocr_size_combo.isEnabled() and dialog.ocr_lang_combo.isEnabled()
+    assert dialog.settings() == Settings(V2, "cpu", ocr)
+
+    # the lists follow the version: PP-OCRv6 has other sizes; a language is kept if the size has it
+    dialog.ocr_version_combo.setCurrentIndex(dialog.ocr_version_combo.findData("PP-OCRv6"))
+    sizes = [dialog.ocr_size_combo.itemData(i) for i in range(dialog.ocr_size_combo.count())]
+    assert "small" in sizes and "mobile" not in sizes
+    assert dialog.settings().ocr["Rec.ocr_version"] == "PP-OCRv6"
+
+    odd = {"Rec.lang_type": "korean"}  # hand-written, not a full model choice: left as written
+    dialog.set_settings(Settings(ocr=odd))
+    assert dialog.ocr_version_combo.currentData() is None and dialog.settings().ocr == odd
+
+    dialog.ocr_extra_edit.setText("{bad")
+    qtbot.mouseClick(dialog.preview_button, Qt.MouseButton.LeftButton)
+    assert dialog.preview_edit.toPlainText().startswith("The other OCR parameters are not valid JSON")
+    assert indexed_window.runner.active_count == 0 and not app.settings_path.exists()
+
+
+def test_settings_preview_is_a_dry_run(qtbot, indexed_window, app):
+    dialog = settings_dialog(indexed_window, app)
+    dialog.model_combo.setCurrentText(V2)
+    dialog.device_combo.setCurrentText("cpu")
+    dialog.ocr_extra_edit.setText('{"Global.max_side_len": 4000}')
+    qtbot.mouseClick(dialog.preview_button, Qt.MouseButton.LeftButton)
+    assert dialog.is_busy()
+    qtbot.waitUntil(lambda: not dialog.is_busy(), timeout=WAIT)
+    text = dialog.preview_edit.toPlainText()
+    assert text.startswith("Preview: nothing has been written.")
+    assert f"  embedding_model: (not set)  ->  {V2}" in text and "  device: auto  ->  cpu" in text
+    assert f"The index would switch from {DEFAULT_MODEL} to {V2}: 5 image(s) to embed again" in text
+    assert "5 image(s) would have text from other OCR settings" in text
+    assert not app.settings_path.exists() and app.stats().model == DEFAULT_MODEL
+    assert app.models.device == "cpu" and not app.models.is_loaded(V2)  # (the fixture's device) nothing was loaded
+
+
+def test_settings_apply_writes_the_file_and_reembeds(qtbot, indexed_window, app):
+    w = indexed_window
+    search(qtbot, w, "green", SearchMode.SEMANTIC)
+    dialog = settings_dialog(w, app)
+    dialog.model_combo.setCurrentText(V2)
+    dialog.device_combo.setCurrentText("cuda")
+    with qtbot.waitSignal(dialog.applied, timeout=WAIT) as done:
+        qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
+        assert dialog.is_busy() and dialog.cancel_button.isEnabled()
+    outcome = done.args[0]
+    assert outcome.reembed.applied and outcome.reembed.embedded == 5
+    assert (dialog.progress_bar.maximum(), dialog.progress_bar.value()) == (5, 5)
+    assert f"The index now uses {V2}: embedded 5 image(s)." in dialog.preview_edit.toPlainText()
+    assert dialog.index_model_label.text() == f"The index was built with {V2}."
+    assert not dialog.is_busy() and not dialog.cancel_button.isEnabled()
+    assert app.settings() == Settings(V2, "cuda") and app.stats().model == V2
+    assert app.models.device == "cuda" and app.models.is_loaded(V2) and not app.models.is_loaded(DEFAULT_MODEL)
+    # the window searched again with the new model, and nothing is pending any more
+    qtbot.waitUntil(lambda: w.runner.active_count == 0, timeout=WAIT)
+    assert names(w)[0] == "green.png" and "pending" not in w.stats_label.text()
+
+
+def test_settings_reembed_can_be_cancelled_and_continued(qtbot, indexed_window, app, gated_v2):
+    w = indexed_window
+    started, release = gated_v2
+    dialog = settings_dialog(w, app)
+    dialog.model_combo.setCurrentText(V2)
+    with qtbot.waitSignal(dialog.applied, timeout=WAIT) as done:
+        qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(started.is_set, timeout=WAIT)
+        qtbot.mouseClick(dialog.cancel_button, Qt.MouseButton.LeftButton)
+        assert not dialog.cancel_button.isEnabled() and dialog.preview_edit.toPlainText() == "Cancelling…"
+        release.set()
+    report = done.args[0].reembed
+    assert report.cancelled and not report.applied
+    assert "Cancelled after 5 image(s). They are kept: Apply again to continue." in dialog.preview_edit.toPlainText()
+    assert app.stats().model == DEFAULT_MODEL  # search still on the old model
+    assert app.settings().embedding_model == V2  # the file was written: the change is pending
+    qtbot.waitUntil(lambda: "model change pending" in w.stats_label.text(), timeout=WAIT)
+    assert dialog.apply_button.isEnabled()
+
+    with qtbot.waitSignal(dialog.applied, timeout=WAIT) as done:
+        qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
+    report = done.args[0].reembed
+    assert report.applied and (report.staged, report.embedded) == (5, 0)  # nothing embedded twice
+    assert f"The index now uses {V2}: embedded 5 image(s)." in dialog.preview_edit.toPlainText()
+    qtbot.waitUntil(lambda: "pending" not in w.stats_label.text(), timeout=WAIT)
+
+
+def test_closing_the_settings_dialog_cancels_a_running_reembed(qtbot, indexed_window, app, gated_v2):
+    started, release = gated_v2
+    dialog = settings_dialog(indexed_window, app)
+    dialog.model_combo.setCurrentText(V2)
+    with qtbot.waitSignal(dialog.applied, timeout=WAIT) as done:
+        qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(started.is_set, timeout=WAIT)
+        dialog.reject()
+        release.set()
+    assert done.args[0].reembed.cancelled and app.stats().model == DEFAULT_MODEL
+    assert not dialog.is_busy()
+
+
+def test_settings_action_opens_the_dialog(qtbot, indexed_window):
+    w = indexed_window
+    assert w.settings_action.shortcut() == QKeySequence("Ctrl+,")
+    seen = {}
+
+    def look_and_close():
+        dialog = w._settings_dialog
+        seen["visible"], seen["label"] = dialog.isVisible(), dialog.index_model_label.text()
+        dialog.reject()
+
+    QTimer.singleShot(0, look_and_close)  # runs inside the dialog's exec()
+    w.settings_action.trigger()
+    assert seen == {"visible": True, "label": f"The index was built with {DEFAULT_MODEL}."}
+
+
+def test_stale_ocr_shows_in_the_status_bar_and_the_index_panel_redoes_it(qtbot, indexed_window, app, pics, stubs):
+    w = indexed_window
+    korean = {"Rec.lang_type": "korean"}
+    app.write_settings(Settings(ocr=korean))
+    w.refresh_overview()
+    qtbot.waitUntil(lambda: "5 with text from other OCR settings" in w.stats_label.text(), timeout=WAIT)
+
+    panel = open_index_panel(w)
+    panel.set_folder(str(pics))
+    with qtbot.waitSignal(panel.finished, timeout=WAIT) as done:  # a normal run leaves them alone
+        qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+    assert done.args[0].analysed == 0
+    panel.redo_ocr_check.setChecked(True)
+    with qtbot.waitSignal(panel.finished, timeout=WAIT) as done:
+        qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+    assert done.args[0].analysed == 5 and stubs.ocr.params == korean
+    qtbot.waitUntil(lambda: "OCR settings" not in w.stats_label.text(), timeout=WAIT)
 
 
 # --------------------------------------------------------------------------- #

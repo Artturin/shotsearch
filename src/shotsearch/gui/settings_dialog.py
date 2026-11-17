@@ -88,7 +88,8 @@ def describe(outcome: SettingsOutcome) -> str:
                              "embedding (they are still found by text).")
             lines.append("  A model that is not on this computer yet is downloaded first.")
         elif reembed.applied:
-            lines.append(f"The index now uses {reembed.model_to}: embedded {reembed.embedded} image(s).")
+            lines.append(f"The index now uses {reembed.model_to}: "
+                         f"embedded {reembed.embedded + reembed.staged} image(s).")
             if reembed.missing:
                 lines.append(f"  {len(reembed.missing)} image(s) are missing from disk and have no embedding now.")
             if reembed.errors:
