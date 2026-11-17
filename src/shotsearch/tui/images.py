@@ -7,11 +7,31 @@ starts, which is why this module is imported when the `tui` package is.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+import textual_image._tmux
 from PIL import Image as PILImage
+
+
+def inside_tmux(environ: Mapping[str, str] = os.environ) -> str | None:
+    """How we know we run inside tmux: "TMUX" ($TMUX is set), "TERM" ($TERM starts with "tmux": the
+    variable got lost, e.g. under systemd-run, which does not pass the environment on), or None."""
+    if environ.get("TMUX"):
+        return "TMUX"
+    if environ.get("TERM", "").startswith("tmux"):
+        return "TERM"
+    return None
+
+
+# textual-image wraps what it sends for tmux only when $TMUX is set. Tell it before the import below:
+# that import already sends its start-up check, and tmux takes an unwrapped one for a pane title.
+if inside_tmux() == "TERM":
+    textual_image._tmux.IS_TMUX = True
+
 from textual_image.widget import HalfcellImage, SixelImage, TGPImage, UnicodeImage
 from textual_image.widget import Image as AutoImage
 
@@ -34,28 +54,111 @@ def _tmux(*args: str, run: Callable = subprocess.run) -> str:
         return ""
 
 
+# kitty's reply to a graphics command: ESC _ G <keys>;<message> ESC \
+_GRAPHICS_REPLY = re.compile(rb"\x1b_G[^\x1b]*\x1b\\")
+# Terminals that answer kitty graphics queries, and whose late answer is worth waiting for.
+_ANSWERS_GRAPHICS = ("kitty", "ghostty", "wezterm", "konsole")
+
+
+def swallow_late_reply(timeout: float, fd: int | None = None) -> bool | None:
+    """Read and discard the outer terminal's reply to textual-image's start-up graphics query.
+
+    Inside tmux that reply comes back only after textual-image has stopped listening (tmux
+    answers the query that ends its check at once, the outer terminal is a round trip away).
+    Left unread, Textual would take it for typed text. Reads until the reply has arrived or
+    `timeout` seconds have passed; anything else that arrives meanwhile is discarded too.
+
+    Returns True if the terminal answered OK, False if it answered with an error, None if
+    nothing came (or stdin is not a terminal).
+    """
+    import select
+    import termios
+    import time
+
+    fd = sys.stdin.fileno() if fd is None else fd
+    try:
+        if not os.isatty(fd):
+            return None
+        saved = termios.tcgetattr(fd)
+    except (OSError, ValueError, termios.error):
+        return None
+    quiet = termios.tcgetattr(fd)
+    quiet[3] &= ~(termios.ICANON | termios.ECHO)  # byte by byte, not echoed onto the screen
+    quiet[6][termios.VMIN], quiet[6][termios.VTIME] = 0, 0
+    termios.tcsetattr(fd, termios.TCSANOW, quiet)
+    data = b""
+    try:
+        deadline = time.monotonic() + timeout
+        while (left := deadline - time.monotonic()) > 0:
+            ready, _, _ = select.select([fd], [], [], left)
+            if not ready:
+                break
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            data += chunk
+            if match := _GRAPHICS_REPLY.search(data):
+                return match.group(0).endswith(b";OK\x1b\\")
+        return None
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, saved)
+
+
+def _mark_inside_tmux():
+    """Make textual-image wrap its commands for tmux although $TMUX is not set."""
+    import textual_image._tmux
+    textual_image._tmux.IS_TMUX = True
+
+
 def choose_renderer(requested: str = "auto", environ: Mapping[str, str] = os.environ,
-                    run: Callable = subprocess.run) -> tuple[str, str]:
-    """Which image renderer to use, and why (shown on the messages screen).
+                    run: Callable = subprocess.run, swallow: Callable = swallow_late_reply,
+                    mark_tmux: Callable = _mark_inside_tmux) -> tuple[str, str]:
+    """Which image renderer to use, and why (shown on the messages screen). Call it after
+    textual-image has been imported and before the app starts: it may read from the terminal.
 
     Outside tmux, "auto" is textual-image's own choice from what the terminal answered. Inside
     tmux that answer comes from tmux, not from the terminal around it: a tmux built with Sixel
-    says yes even in kitty, which cannot draw Sixel, and kitty graphics are never detected
-    because tmux does not pass the reply back. So inside tmux ask tmux about the outer terminal.
+    says yes even in kitty, which cannot draw Sixel, and the kitty graphics reply arrives too
+    late to count. So inside tmux ask tmux about the outer terminal, and swallow the late reply.
+
+    Inside tmux means $TMUX is set, or $TERM starts with "tmux" (the variable gets lost when the
+    TUI is started through something that does not pass the environment on, like systemd-run).
     """
-    if requested != "auto":
-        return requested, "chosen with --images (or SHOTSEARCH_TUI_IMAGES)"
-    if not environ.get("TMUX"):
+    explicit = requested != "auto"
+    how = inside_tmux(environ)
+    if how == "TMUX":
+        where = "inside tmux"
+    elif how == "TERM":
+        where = "inside tmux (by $TERM; $TMUX is not set)"
+        mark_tmux()  # normally done at import already
+    else:
+        if explicit:
+            return requested, "chosen with --images (or SHOTSEARCH_TUI_IMAGES)"
         return "auto", "what the terminal reported"
-    client = _tmux("display-message", "-p", "#{client_termname}\t#{client_termfeatures}", run=run)
+
+    fmt = "#{client_termname}\t#{client_termfeatures}"
+    client = (_tmux("display-message", "-p", fmt, run=run)
+              or _tmux("list-clients", "-F", fmt, run=run).partition("\n")[0])  # outside a pane
     termname, _, features = client.partition("\t")
-    passthrough = _tmux("show-options", "-Apv", "allow-passthrough", run=run)
-    if "kitty" in termname and passthrough in ("on", "all"):
-        return "kitty", f"inside tmux, in {termname}, with allow-passthrough {passthrough}"
+    passthrough = (_tmux("show-options", "-Apv", "allow-passthrough", run=run)
+                   or _tmux("show-options", "-gwv", "allow-passthrough", run=run))
+    passes = passthrough in ("on", "all")
+
+    swallowed = ""
+    if passes or not passthrough:  # the start-up check reached the outer terminal (or may have)
+        timeout = 1.5 if any(name in termname for name in _ANSWERS_GRAPHICS) else 0.5
+        if swallow(timeout) is not None:
+            swallowed = "; swallowed the terminal's late reply to the start-up check"
+
+    in_terminal = f"in {termname or 'an unknown terminal'}"
+    if explicit:
+        return requested, f"chosen with --images (or SHOTSEARCH_TUI_IMAGES), {where} {in_terminal}{swallowed}"
+    if "kitty" in termname and passes:
+        return "kitty", f"{where}, {in_terminal}, with allow-passthrough {passthrough}{swallowed}"
     if "sixel" in features.split(","):
-        return "sixel", f"inside tmux, which reports Sixel support for {termname}"
+        return "sixel", f"{where}, which reports Sixel support {in_terminal}{swallowed}"
     hint = " (set -g allow-passthrough on for kitty images)" if "kitty" in termname else ""
-    return "halfcell", f"inside tmux, in {termname or 'an unknown terminal'}{hint}"
+    return "halfcell", f"{where}, {in_terminal}{hint}{swallowed}"
 
 
 def cell_size() -> tuple[int, int]:

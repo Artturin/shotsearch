@@ -241,6 +241,16 @@ terminal around it, so the TUI asks tmux about the outer terminal instead:
 - Sixel if tmux reports Sixel support for it (kitty has none);
 - half-cells otherwise.
 
+Inside tmux, kitty's answer to the start-up check comes back late; the TUI
+reads it off the terminal before starting (up to 1.5 s, usually much less), so
+it does not end up as typed text.
+
+The TUI knows it is inside tmux from `$TMUX`, or from a `$TERM` starting with
+`tmux` when `$TMUX` did not get through, e.g. under `systemd-run`, which does not
+pass the environment on. With `TERM=screen*` and no `$TMUX` it cannot tell tmux
+from GNU screen: pass the variable on (`systemd-run -E TMUX ...`, or `--scope`,
+which keeps the environment).
+
 `--images auto|kitty|sixel|halfcell|unicode` (or `SHOTSEARCH_TUI_IMAGES`)
 overrides the choice; the messages screen (`!`) shows which one is in use and
 why. Copying uses OSC 52, which kitty supports; inside tmux it also needs

@@ -612,11 +612,13 @@ def test_slash_then_fast_typing_lands_in_the_search_field(indexed):
 
 
 class FakeTmux:
-    """Answers `tmux display-message` / `show-options` as a tmux in some outer terminal would."""
+    """Answers tmux's display-message / list-clients / show-options as a tmux in some outer terminal would."""
 
     def __init__(self, termname="xterm-kitty", features="bpaste,clipboard,RGB,sync", passthrough="off",
-                 fail=False):
-        self.answers = {"display-message": f"{termname}\t{features}", "show-options": passthrough}
+                 fail=False, in_pane=True):
+        client = f"{termname}\t{features}"
+        self.answers = {"display-message": client if in_pane else "", "list-clients": client,
+                        "show-options": passthrough}
         self.fail = fail
 
     def __call__(self, cmd, **kw):
@@ -626,19 +628,89 @@ class FakeTmux:
         return subprocess.CompletedProcess(cmd, 0, stdout=self.answers[cmd[1]] + "\n")
 
 
+IN_TMUX = {"TMUX": "/tmp/tmux-1000/default,1,0"}
+
+
 @pytest.mark.parametrize(("env", "tmux", "expected"), [
-    ({}, FakeTmux(), "auto"),                                               # not in tmux: the terminal's answer
-    ({"TMUX": "/tmp/t,1,0"}, FakeTmux(passthrough="off"), "halfcell"),     # kitty, no passthrough
-    ({"TMUX": "/tmp/t,1,0"}, FakeTmux(passthrough="on"), "kitty"),         # kitty with passthrough
-    ({"TMUX": "/tmp/t,1,0"}, FakeTmux(passthrough="all"), "kitty"),
-    ({"TMUX": "/tmp/t,1,0"}, FakeTmux("foot", "RGB,sixel,sync"), "sixel"),  # tmux says the outer one does Sixel
-    ({"TMUX": "/tmp/t,1,0"}, FakeTmux("xterm-256color", "RGB"), "halfcell"),
-    ({"TMUX": "/tmp/t,1,0"}, FakeTmux(fail=True), "halfcell"),             # cannot ask tmux
+    ({}, FakeTmux(), "auto"),                                     # not in tmux: the terminal's own answer
+    (IN_TMUX, FakeTmux(passthrough="off"), "halfcell"),           # kitty, no passthrough
+    (IN_TMUX, FakeTmux(passthrough="on"), "kitty"),               # kitty with passthrough
+    (IN_TMUX, FakeTmux(passthrough="all"), "kitty"),
+    (IN_TMUX, FakeTmux("foot", "RGB,sixel,sync"), "sixel"),      # tmux says the outer one does Sixel
+    (IN_TMUX, FakeTmux("xterm-256color", "RGB"), "halfcell"),
+    (IN_TMUX, FakeTmux(fail=True), "halfcell"),                   # cannot ask tmux
+    ({"TERM": "tmux-256color"}, FakeTmux(passthrough="on", in_pane=False), "kitty"),  # e.g. under systemd-run
 ])
 def test_auto_renderer_inside_tmux_asks_tmux_about_the_outer_terminal(env, tmux, expected):
     from shotsearch.tui.images import choose_renderer
-    renderer, note = choose_renderer("auto", env, tmux)
+    marked, waited = [], []
+    renderer, note = choose_renderer("auto", env, tmux, swallow=lambda t: waited.append(t),
+                                     mark_tmux=lambda: marked.append(True))
     assert renderer == expected and note
-    if expected == "halfcell" and "kitty" in tmux.answers["display-message"] and not tmux.fail:
+    if expected == "halfcell" and "kitty" in tmux.answers["list-clients"] and not tmux.fail:
         assert "allow-passthrough on" in note  # says how to get real images
-    assert choose_renderer("unicode", env, tmux)[0] == "unicode"  # an explicit choice always wins
+    assert marked == ([True] if "TMUX" not in env and env else [])  # textual-image told to wrap for tmux
+    # the late reply is waited for when textual-image's check could have reached the outer terminal
+    if not env:
+        assert waited == []
+    elif tmux.fail:
+        assert waited == [0.5]  # passthrough unknown: a short wait, just in case
+    else:
+        assert waited == ([1.5] if tmux.answers["show-options"] in ("on", "all") else [])
+    assert choose_renderer("unicode", env, tmux, swallow=lambda t: None, mark_tmux=lambda: None)[0] == "unicode"
+
+
+def test_an_explicit_renderer_still_swallows_the_late_reply():
+    from shotsearch.tui.images import choose_renderer
+    waited = []
+    renderer, note = choose_renderer("kitty", IN_TMUX, FakeTmux(passthrough="on"),
+                                     swallow=lambda t: waited.append(t) or True, mark_tmux=lambda: None)
+    assert renderer == "kitty" and waited == [1.5] and "swallowed the terminal's late reply" in note
+
+
+@pytest.mark.parametrize(("reply", "expected"), [
+    (b"\x1b_Gi=2912575990;OK\x1b\\", True),
+    (b"\x1b_Gi=7;ENOENT:no such image\x1b\\", False),
+    (b"", None),
+])
+def test_the_late_reply_is_read_off_the_terminal(reply, expected):
+    """A real terminal (a pty): the reply arrives after a delay, is consumed, and nothing is echoed."""
+    import os
+    import select
+    import threading
+    import time
+
+    from shotsearch.tui.images import swallow_late_reply
+
+    controller, terminal = os.openpty()
+    try:
+        if reply:
+            threading.Timer(0.05, os.write, (controller, reply)).start()  # the terminal's answer, late
+        started = time.monotonic()
+        assert swallow_late_reply(0.5 if reply else 0.15, terminal) is expected
+        assert time.monotonic() - started < (0.4 if reply else 0.3)  # stops as soon as the reply is in
+        assert select.select([terminal], [], [], 0.05)[0] == []  # nothing left for Textual to take as keys
+        assert select.select([controller], [], [], 0.05)[0] == []  # and nothing was echoed to the screen
+    finally:
+        os.close(controller)
+        os.close(terminal)
+
+
+def test_swallowing_needs_a_terminal():
+    import os
+
+    from shotsearch.tui.images import swallow_late_reply
+    reader, writer = os.pipe()
+    try:
+        assert swallow_late_reply(1.0, reader) is None
+    finally:
+        os.close(reader)
+        os.close(writer)
+
+
+def test_tmux_found_by_term_alone():
+    from shotsearch.tui.images import inside_tmux
+    assert inside_tmux({"TMUX": "/tmp/t,1,0", "TERM": "tmux-256color"}) == "TMUX"
+    assert inside_tmux({"TERM": "tmux-256color"}) == "TERM"
+    assert inside_tmux({"TERM": "screen-256color"}) is None  # could be GNU screen: do not guess
+    assert inside_tmux({"TERM": "xterm-kitty"}) is None
