@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from shotsearch.core.config import CATEGORY_SCORING, DEFAULT_CATEGORIES, backup_broken
+from shotsearch.core.config import CATEGORY_SCORING, DEFAULT_CATEGORIES, backup_broken, write_text_atomic
 from shotsearch.core.db import get_meta
 from shotsearch.core.errors import CategoriesError, CategoriesExistError
 from shotsearch.core.types import CategoriesDiff
@@ -59,10 +59,9 @@ def write_categories(path: Path, categories: dict[str, str], *, dry_run: bool = 
     diff = diff_categories(own if current is None else current, categories, path, existed, dry_run)
     diff.broken = broken
     if not dry_run:
-        path.parent.mkdir(parents=True, exist_ok=True)
         if broken:
             diff.backup = backup_broken(path)
-        path.write_text(json.dumps(categories, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        write_text_atomic(path, json.dumps(categories, indent=2, ensure_ascii=False) + "\n")
     return diff
 
 

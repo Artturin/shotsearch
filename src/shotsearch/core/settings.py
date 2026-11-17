@@ -19,7 +19,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from shotsearch.core.config import backup_broken
+from shotsearch.core.config import backup_broken, write_text_atomic
 from shotsearch.core.errors import SettingsError, SettingsExistError
 
 DEFAULT_DEVICE = "auto"
@@ -148,10 +148,9 @@ def write_settings(path: Path, settings: Settings, *, dry_run: bool = False, ove
                         broken=broken.reason if broken else None)
     if not dry_run:
         content = new.to_file(parse_settings(inherited) if inherit is not None else None)
-        path.parent.mkdir(parents=True, exist_ok=True)
         if broken:
             diff.backup = backup_broken(path)
-        path.write_text(json.dumps(content, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        write_text_atomic(path, json.dumps(content, indent=2, ensure_ascii=False) + "\n")
     return diff
 
 

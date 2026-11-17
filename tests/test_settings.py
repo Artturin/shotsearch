@@ -548,3 +548,50 @@ def test_a_profile_writes_its_own_files_when_the_default_ones_cannot_be_read(app
     assert work.categories() == {"x": "a red picture"}
     assert backups(default.settings_path) == [] and backups(default.categories_path) == []  # not theirs to touch
     work.close()
+
+
+# --------------------------------------------------------------------------- #
+# writing config files
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("which", ["settings", "categories"])
+def test_a_failed_write_leaves_the_old_file(app, monkeypatch, which):
+    import os
+
+    def write(n):
+        if which == "settings":
+            app.write_settings(Settings(device=f"cuda:{n}"))
+        else:
+            app.write_categories({f"c{n}": "a red picture"})
+
+    path = app.settings_path if which == "settings" else app.categories_path
+    write(0)
+    before = path.read_text()
+
+    def disk_full(fd):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", disk_full)
+    with pytest.raises(OSError):
+        write(1)
+    monkeypatch.undo()
+    assert path.read_text() == before  # not truncated, not half written
+    assert [p.name for p in path.parent.iterdir() if p.name.endswith(".tmp")] == []  # no leftovers
+
+
+def test_writing_keeps_the_file_permissions(app):
+    import os
+    import stat
+    app.write_settings(Settings(device="cpu"))
+    mode = stat.S_IMODE(app.settings_path.stat().st_mode)
+    assert mode == 0o666 & ~_umask()  # a new file: as usual
+    os.chmod(app.settings_path, 0o600)
+    app.write_settings(Settings(device="cuda"))
+    assert stat.S_IMODE(app.settings_path.stat().st_mode) == 0o600 and app.settings().device == "cuda"
+
+
+def _umask() -> int:
+    import os
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
