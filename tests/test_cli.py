@@ -3,7 +3,7 @@ import json
 import sys
 
 import pytest
-from conftest import CATEGORIES
+from conftest import CATEGORIES, make_image
 
 from shotsearch import cli
 
@@ -238,3 +238,23 @@ def test_tui_subcommand_starts_the_tui_with_the_chosen_index(run, monkeypatch, t
     assert run("tui", "--device", "cpu", "--images", "kitty") == (0, "", "")
     assert started == [{"db_path": tmp_path / "index.db", "device": "cpu", "profile": None, "images": "kitty"}]
     assert run("tui", "--images", "bogus")[0] == 2  # a usage error
+
+
+def test_index_and_prune_keep_entries_of_an_empty_folder(run, tmp_path):
+    import shutil
+    mount = tmp_path / "usb"
+    for i in range(3):
+        make_image(mount / f"{i}.png", "red", (4 + i, 4))
+    run("index", mount)
+    shutil.rmtree(mount)
+    mount.mkdir()
+    code, out, err = run("index", mount)
+    assert code == 0 and "       0 missing from disk (removed from index)" in out
+    assert f"       3 missing but kept: {mount} is empty (drive not mounted?)" in out
+    assert "use --remove-unreachable" in err
+    code, out, err = run("prune", "-n")
+    assert out.splitlines()[:2] == ["[dry-run] 0 index entries point to missing files (would be removed)",
+                                    f"       3 missing but kept: {mount} is empty (drive not mounted?)"]
+    assert "images     3 " in run("stats")[1]
+    assert run("index", "--remove-unreachable", mount)[0] == 0
+    assert "images     0 " in run("stats")[1]

@@ -58,6 +58,11 @@ class Progress:
             print(file=sys.stderr)
 
 
+def held_back_lines(held_back) -> list[str]:
+    return [f"{len(h.entries):6} missing but kept: {tilde(h.folder)} is empty (drive not mounted?)"
+            for h in held_back]
+
+
 def print_plan(plan: IndexPlan, dry_run: bool, keep_missing: bool, verbose: bool):
     s = Style(sys.stdout.isatty())
     prefix = f"{s.y}[dry-run]{s.r} " if dry_run else ""
@@ -70,6 +75,7 @@ def print_plan(plan: IndexPlan, dry_run: bool, keep_missing: bool, verbose: bool
         f"{len(plan.missing):6} missing from disk ({remove})",
         f"{plan.unchanged:6} unchanged",
     ]
+    lines += held_back_lines(plan.held_back)
     print(prefix + "index plan:")
     for line in lines:
         print("  " + line)
@@ -82,3 +88,6 @@ def print_plan(plan: IndexPlan, dry_run: bool, keep_missing: bool, verbose: bool
             print(f"  copy     {tilde(str(it.path))}")
         for _, path in plan.missing:
             print(f"  missing  {tilde(path)}")
+        for h in plan.held_back:
+            for _, path in h.entries:
+                print(f"  kept     {tilde(path)}")

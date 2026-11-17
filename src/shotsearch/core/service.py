@@ -271,7 +271,8 @@ class ShotSearch:
         else:
             model = settings.embedding_model or prev or DEFAULT_MODEL
         plan = indexer.make_plan(con, roots, supported_extensions(), opts.retry_errors, opts.force,
-                                 redo_ocr=opts.redo_ocr, ocr_params={**settings.ocr, **(opts.ocr_params or {})},
+                                 redo_ocr=opts.redo_ocr, remove_unreachable=opts.remove_unreachable,
+                                 ocr_params={**settings.ocr, **(opts.ocr_params or {})},
                                  progress=progress, cancel=cancel)
         plan.model = model
         return plan
@@ -311,10 +312,12 @@ class ShotSearch:
             self.models.unload(report.model_from)  # nothing uses it any more
         return report
 
-    def prune(self, paths: list[str | Path] | None = None, *, dry_run: bool = False) -> PrunePlan:
-        """Drop index entries whose file is gone (under `paths`, or anywhere). Analyses nothing."""
+    def prune(self, paths: list[str | Path] | None = None, *, dry_run: bool = False,
+              remove_unreachable: bool = False) -> PrunePlan:
+        """Drop index entries whose file is gone (under `paths`, or anywhere). Analyses nothing.
+        Entries in a folder that looks unavailable are kept unless `remove_unreachable`."""
         roots = [Path(p).expanduser().resolve() for p in paths] if paths else None
-        return indexer.prune(self.db.connection(readonly=dry_run), roots, dry_run)
+        return indexer.prune(self.db.connection(readonly=dry_run), roots, dry_run, remove_unreachable)
 
     @staticmethod
     def _resolve(paths) -> list[Path]:

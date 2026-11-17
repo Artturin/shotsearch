@@ -15,6 +15,7 @@ from shotsearch.core.models import ModelManager, classify
 from shotsearch.core.settings import ocr_fingerprint
 from shotsearch.core.types import (
     CancelToken,
+    HeldBack,
     IndexOptions,
     IndexPlan,
     IndexReport,
@@ -65,13 +66,49 @@ def under(path: str, roots: list[Path]) -> bool:
     return any(path == str(r) or path.startswith(str(r) + os.sep) for r in roots)
 
 
+def _nearest_existing_dir(path: str) -> str:
+    folder = os.path.dirname(path)
+    while not os.path.isdir(folder):
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            break
+        folder = parent
+    return folder
+
+
+def _looks_unavailable(folder: str, cache: dict[str, bool]) -> bool:
+    """An empty folder (hidden files such as Syncthing's .stfolder do not count), or one that cannot
+    be read: what an unmounted drive's mount point or a folder still waiting for a sync looks like."""
+    if folder not in cache:
+        try:
+            cache[folder] = not any(not name.startswith(".") for name in os.listdir(folder))
+        except OSError:
+            cache[folder] = True
+    return cache[folder]
+
+
+def hold_back_unreachable(entries: list) -> tuple[list, list[HeldBack]]:
+    """Split entries whose files are gone into those to delete and those to keep because the
+    nearest folder above them that still exists looks unavailable. `entries`: (row_id, path, ...)."""
+    cache: dict[str, bool] = {}
+    gone, held = [], {}
+    for entry in entries:
+        folder = _nearest_existing_dir(entry[1])
+        if _looks_unavailable(folder, cache):
+            held.setdefault(folder, []).append(entry)
+        else:
+            gone.append(entry)
+    return gone, [HeldBack(folder, [(e[0], e[1]) for e in rows]) for folder, rows in sorted(held.items())]
+
+
 def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo_ocr: bool = False,
-              ocr_params: dict | None = None, progress: ProgressCallback | None = None,
-              cancel: CancelToken | None = None) -> IndexPlan:
+              remove_unreachable: bool = False, ocr_params: dict | None = None,
+              progress: ProgressCallback | None = None, cancel: CancelToken | None = None) -> IndexPlan:
     """Read-only. Raises OperationCancelled if the token is set while scanning.
 
     With `redo_ocr`, images whose stored text came from other OCR settings than `ocr_params`
-    are planned for analysis again.
+    are planned for analysis again. Entries whose files are gone are planned for deletion,
+    except those `hold_back_unreachable` keeps (unless `remove_unreachable`).
     """
     plan = IndexPlan(roots=list(roots), ocr_params=dict(ocr_params or {}))
     current_ocr = ocr_fingerprint(ocr_params)
@@ -141,6 +178,8 @@ def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo
             new_hashes[it.hash] = str(it.path)
             plan.analyse.append(it)
     plan.missing = [(r["id"], r["path"]) for r in missing if r["id"] not in moved_ids]
+    if not remove_unreachable:  # what is still unaccounted for (not moved) may only be out of reach
+        plan.missing, plan.held_back = hold_back_unreachable(plan.missing)
     return plan
 
 
@@ -284,8 +323,11 @@ def find_missing(con, roots: list[Path] | None) -> list[tuple[int, str]]:
             if (roots is None or under(r["path"], roots)) and not os.path.exists(r["path"])]
 
 
-def prune(con, roots: list[Path] | None, dry_run: bool) -> PrunePlan:
-    plan = PrunePlan(missing=find_missing(con, roots), dry_run=dry_run)
+def prune(con, roots: list[Path] | None, dry_run: bool, remove_unreachable: bool = False) -> PrunePlan:
+    missing, held_back = find_missing(con, roots), []
+    if not remove_unreachable:
+        missing, held_back = hold_back_unreachable(missing)
+    plan = PrunePlan(missing=missing, dry_run=dry_run, held_back=held_back)
     if not dry_run and plan.missing:
         with con:
             con.executemany("DELETE FROM files WHERE id=?", [(i,) for i, _ in plan.missing])

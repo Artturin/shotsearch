@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 from shotsearch.cli.picker import fzf_available, pick
-from shotsearch.cli.render import Progress, Style, die, print_plan, tilde, warn
+from shotsearch.cli.render import Progress, Style, die, held_back_lines, print_plan, tilde, warn
 from shotsearch.core import (
     DEFAULT_MODEL,
     DEFAULT_PROFILE,
@@ -138,13 +138,15 @@ class StageProgress:
 def cmd_index(app: ShotSearch, args):
     opts = IndexOptions(paths=args.paths, keep_missing=args.keep_missing, retry_errors=args.retry_errors,
                         force=args.force, redo_ocr=args.redo_ocr, no_ocr=args.no_ocr, ocr_params=args.ocr_params,
-                        model=args.model, batch_size=args.batch_size, jobs=args.jobs)
+                        model=args.model, batch_size=args.batch_size, jobs=args.jobs,
+                        remove_unreachable=args.remove_unreachable)
     plan = app.plan_index(opts, dry_run=args.dry_run)
     warn_if_categories_stale(app)
     warn_if_pending(app, args.ocr_params, ocr=not (args.redo_ocr or args.force))
     for message in plan.warnings:
         warn(message)
     print_plan(plan, args.dry_run, args.keep_missing, args.verbose)
+    warn_if_held_back(plan.held_back)
     if args.dry_run:
         if plan.analyse:
             print(f"  would load OCR + {plan.model} and analyse {len(plan.analyse)} image(s)")
@@ -157,14 +159,24 @@ def cmd_index(app: ShotSearch, args):
     return 0
 
 
+def warn_if_held_back(held_back):
+    if held_back:
+        n = sum(len(h.entries) for h in held_back)
+        warn(f"kept {n} entries whose folder is empty, as an unmounted drive's is; "
+             "if the files are really gone, use --remove-unreachable")
+
+
 def cmd_prune(app: ShotSearch, args):
-    plan = app.prune(args.paths or None, dry_run=args.dry_run)
+    plan = app.prune(args.paths or None, dry_run=args.dry_run, remove_unreachable=args.remove_unreachable)
     prefix = "[dry-run] " if args.dry_run else ""
     what = "would be removed" if args.dry_run else "removed from index"
     print(f"{prefix}{len(plan.missing)} index entries point to missing files ({what})")
+    for line in held_back_lines(plan.held_back):
+        print("  " + line)
     if args.dry_run or args.verbose:
         for _, path in plan.missing:
             print(f"  missing  {tilde(path)}")
+    warn_if_held_back(plan.held_back)
     return 0
 
 
@@ -427,6 +439,8 @@ def build_parser():
     p.add_argument("-n", "--dry-run", action="store_true", help="show what would change; write nothing")
     p.add_argument("-v", "--verbose", action="store_true", help="with --dry-run, list every file")
     p.add_argument("--keep-missing", action="store_true", help="don't drop index entries for deleted files")
+    p.add_argument("--remove-unreachable", action="store_true",
+                   help="also drop entries whose folder is empty (kept by default: the drive may not be mounted)")
     p.add_argument("--retry-errors", action="store_true", help="re-analyse images that failed before")
     p.add_argument("--force", action="store_true",
                    help="re-analyse every image under the paths (e.g. after indexing with --no-ocr)")
@@ -503,6 +517,8 @@ def build_parser():
     p = sub.add_parser("prune", help="drop index entries whose file is gone (index does this too, "
                                      "and also recognises moved files)")
     p.add_argument("paths", nargs="*", help="only entries under these directories (default: all)")
+    p.add_argument("--remove-unreachable", action="store_true",
+                   help="also drop entries whose folder is empty (kept by default: the drive may not be mounted)")
     p.add_argument("-n", "--dry-run", action="store_true", help="show what would be removed; write nothing")
     p.add_argument("-v", "--verbose", action="store_true", help="list the removed entries")
     p.set_defaults(func=cmd_prune)

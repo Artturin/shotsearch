@@ -153,6 +153,7 @@ class IndexOptions:
     retry_errors: bool = False     # re-analyse images that failed before
     force: bool = False            # re-analyse every image under the paths
     redo_ocr: bool = False         # re-analyse images whose text came from other OCR settings
+    remove_unreachable: bool = False  # drop entries even when their folder looks unavailable (see HeldBack)
     no_ocr: bool = False           # embeddings/categories only
     ocr_params: dict | None = None  # RapidOCR params for this run, on top of the settings' `ocr`
     model: str | None = None       # None: the index's model, else the settings', else the default
@@ -170,6 +171,15 @@ class Item:
 
 
 @dataclass
+class HeldBack:
+    """Index entries whose files are gone but which are kept: the nearest folder above them that
+    still exists is empty, as an unmounted drive or a not yet synced folder is. Deleting them would
+    mean analysing every image again once the files are back."""
+    folder: str                    # the empty folder
+    entries: list[tuple[int, str]]  # (row_id, path)
+
+
+@dataclass
 class IndexPlan:
     """What an index run will do. Building one reads the index and the disk but writes nothing."""
     model: str = ""
@@ -182,6 +192,7 @@ class IndexPlan:
     analyse: list = field(default_factory=list)   # Item: new or changed content
     copies_after: list = field(default_factory=list)  # (source_path, Item): duplicates of new items
     missing: list = field(default_factory=list)   # (row_id, path): gone from disk
+    held_back: list[HeldBack] = field(default_factory=list)  # gone, but kept: their folder is unavailable
     warnings: list[str] = field(default_factory=list)  # files that could not be read while planning
 
     @property
@@ -207,6 +218,7 @@ class IndexReport:
 class PrunePlan:
     missing: list[tuple[int, str]]  # (row_id, path) of entries whose file is gone
     dry_run: bool = False
+    held_back: list[HeldBack] = field(default_factory=list)  # gone, but kept: their folder is unavailable
 
 
 @dataclass

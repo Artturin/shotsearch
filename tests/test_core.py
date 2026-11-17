@@ -202,6 +202,7 @@ def test_prune(app, pics, tmp_path):
     app.index(opts(pics, other))
     (pics / "green.png").unlink()
     (other / "x.png").unlink()
+    other.rmdir()  # removed on purpose (an emptied folder that still exists is kept: see below)
     before = dump(app.db_path)
 
     plan = app.prune(dry_run=True)
@@ -212,6 +213,85 @@ def test_prune(app, pics, tmp_path):
     assert app.stats().total == 5
     assert [Path(p).name for _, p in app.prune().missing] == ["green.png"]
     assert app.stats().total == 4 and app.prune().missing == []
+
+
+# --------------------------------------------------------------------------- #
+# folders that look unavailable (unmounted drive, sync not done yet)
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def drive(tmp_path):
+    """A "drive" mounted at mnt/usb holding nine pictures; `unmount()` leaves the mount point empty."""
+    import shutil
+    mount = tmp_path / "mnt" / "usb"
+    for i in range(9):
+        make_image(mount / "pics" / f"{i}.png", "red", (4 + i, 4))
+    make_image(mount / "pics" / "sub" / "s.png", "blue", (30, 30))
+
+    class Drive:
+        root = mount
+
+        @staticmethod
+        def unmount():
+            shutil.rmtree(mount)
+            mount.mkdir()
+    return Drive
+
+
+def test_entries_of_an_unmounted_drive_are_kept(app, drive):
+    app.index(opts(drive.root))
+    assert app.stats().total == 10
+    drive.unmount()
+    before = dump(app.db_path)
+
+    report = app.index(opts(drive.root))
+    plan = report.plan
+    assert plan.missing == [] and plan.analyse == []
+    assert [(h.folder, len(h.entries)) for h in plan.held_back] == [(str(drive.root), 10)]
+    assert dump(app.db_path) == before  # nothing deleted, nothing re-pointed
+
+    report = app.index(opts(drive.root, remove_unreachable=True))  # if they really are gone
+    assert len(report.plan.missing) == 10 and report.plan.held_back == []
+    assert app.stats().total == 0
+
+
+def test_hidden_files_do_not_make_a_folder_available(app, drive):
+    app.index(opts(drive.root))
+    drive.unmount()
+    (drive.root / ".stfolder").mkdir()  # e.g. Syncthing's marker, before the files have synced
+    assert len(app.index(opts(drive.root), dry_run=True).plan.held_back) == 1
+
+
+def test_files_deleted_on_purpose_are_still_removed(app, drive):
+    import shutil
+    app.index(opts(drive.root))
+    shutil.rmtree(drive.root / "pics" / "sub")  # a folder deleted: its parent still has pictures
+    (drive.root / "pics" / "0.png").unlink()    # a file deleted from a folder that has others
+    plan = app.index(opts(drive.root)).plan
+    assert sorted(Path(p).name for _, p in plan.missing) == ["0.png", "s.png"] and plan.held_back == []
+    assert app.stats().total == 8
+
+
+def test_a_moved_file_is_still_recognised_next_to_an_unavailable_folder(app, drive, tmp_path):
+    app.index(opts(drive.root, tmp_path / "mnt"))
+    moved = tmp_path / "mnt" / "moved.png"
+    (drive.root / "pics" / "sub" / "s.png").rename(moved)  # moved off the drive
+    drive.unmount()
+    plan = app.index(opts(drive.root, tmp_path / "mnt")).plan
+    assert len(plan.held_back[0].entries) == 9   # the drive's other files are kept
+    assert [it.path for _, _, it in plan.moved] == [moved] and plan.missing == []
+
+
+def test_prune_keeps_entries_of_an_unavailable_folder(app, drive, pics):
+    app.index(opts(drive.root, pics))
+    drive.unmount()
+    (pics / "green.png").unlink()
+    plan = app.prune(dry_run=True)
+    assert [Path(p).name for _, p in plan.missing] == ["green.png"]
+    assert [(h.folder, len(h.entries)) for h in plan.held_back] == [(str(drive.root), 10)]
+    app.prune()
+    assert app.stats().total == 14
+    assert len(app.prune(remove_unreachable=True).missing) == 10 and app.stats().total == 4
 
 
 def test_recategorize_dry_run_then_apply(app, pics):

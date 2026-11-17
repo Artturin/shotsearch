@@ -91,6 +91,9 @@ def summarize_index(report: IndexReport, keep_missing: bool) -> str:
         f"{len(plan.missing):6} missing from disk ({missing})",
         f"{plan.unchanged:6} unchanged",
     ]
+    for held in plan.held_back:
+        lines.append(f"{len(held.entries):6} missing but kept: {held.folder} is empty (drive not mounted?). "
+                     "If they are really gone, delete that empty folder and index again.")
     if report.dry_run:
         head = "Dry run: this is what indexing would do. Nothing was written."
         if plan.analyse:

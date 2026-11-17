@@ -186,7 +186,8 @@ def test_plan_missing_only_under_given_roots(con, tmp_path):
     add_row(con, b)
     a.unlink()
     b.unlink()
-    assert [p for _, p in plan_for(con, tmp_path / "one").missing] == [str(a)]
+    # both folders are now empty, which looks like an unmounted drive: say they are really gone
+    assert [p for _, p in plan_for(con, tmp_path / "one", remove_unreachable=True).missing] == [str(a)]
 
 
 def test_plan_retry_errors_and_force(con, tmp_path):
