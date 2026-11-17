@@ -25,6 +25,7 @@
             uv
             fzf
             chafa
+            kitty
           ];
           shellHook = ''
             # Put Python's version in `.python-version`.
