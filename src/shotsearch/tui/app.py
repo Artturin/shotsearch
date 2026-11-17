@@ -78,6 +78,8 @@ class MainScreen(Tasks, Screen):
         self._search_request = 0   # newest search; results of older ones are dropped
         self._preview_request = 0
         self._filling = False      # the filters are being filled by the program, not chosen by the user
+        self._built = False        # on_mount has run: every widget below, down to the Select's own parts, exists
+        self._early_categories: list[str] | None = None  # arrived before that; filled in on_mount
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="searchbar"):
@@ -99,6 +101,10 @@ class MainScreen(Tasks, Screen):
         # Start in the list, not the search field: the one-letter keys (i, c, m, p, q, ...) work at once,
         # and / jumps to the search field as the footer says.
         self.results.focus()
+        self._built = True
+        if self._early_categories is not None:
+            self._fill_categories(self._early_categories)
+            self._early_categories = None
 
     @property
     def results(self) -> ResultsList:
@@ -115,7 +121,16 @@ class MainScreen(Tasks, Screen):
                            limit=max(1, int(limit)) if limit.strip().lstrip("-").isdigit() else DEFAULT_LIMIT)
 
     def set_categories(self, categories: list[str]):
-        """Refill the filter (after indexing or recategorizing), keeping the choice if it still exists."""
+        """Refill the filter (after indexing or recategorizing), keeping the choice if it still exists.
+
+        The first overview can arrive while this screen is still being built: the Select may exist
+        before its own parts do, and filling it then fails. Until on_mount has run, keep the list."""
+        if not self._built:
+            self._early_categories = categories
+            return
+        self._fill_categories(categories)
+
+    def _fill_categories(self, categories: list[str]):
         select = self.query_one("#category", Select)
         current = select.value if isinstance(select.value, str) else ALL_CATEGORIES
         self._filling = True

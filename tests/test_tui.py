@@ -273,6 +273,30 @@ def test_a_quiet_opener_that_keeps_running_does_not_hold_up_the_tui(indexed, pic
     drive(scenario)
 
 
+def test_categories_that_arrive_before_the_main_screen_is_built_are_kept(indexed, monkeypatch):
+    """The first overview is loaded from the app's on_mount, on a worker thread, while the main
+    screen is still being built. If it arrived before the category filter was complete, filling
+    the filter failed (NoMatches); now the list is kept and filled in once the screen is built."""
+    from textual.widgets import Select
+
+    original = ShotSearchApp.on_mount
+
+    def overview_at_once(self):
+        original(self)
+        self.main.set_categories(["early"])  # the overview "arrives" before the screen is built
+
+    monkeypatch.setattr(ShotSearchApp, "on_mount", overview_at_once)
+    monkeypatch.setattr(ShotSearchApp, "refresh_overview", lambda self: None)  # only the early one
+
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            await pilot.pause(0.1)
+            select = app.main.query_one("#category", Select)
+            assert [value for _, value in select._options] == ["", "early"]
+    drive(scenario)
+
+
 def test_search_modes_categories_and_errors(indexed):
     from textual.widgets import Select
 
