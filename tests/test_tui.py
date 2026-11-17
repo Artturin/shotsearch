@@ -743,6 +743,49 @@ def test_a_profile_cannot_be_switched_or_made_while_a_write_runs(indexed, stubs,
             core.close()
 
 
+def test_a_write_that_ends_after_its_screen_closed_still_refreshes_the_status(indexed, pics, stubs, monkeypatch):
+    """Leaving the models screen cancels its run, which still writes the batch it is on. The
+    screen is gone when the run ends, so the app refreshes the status line and the results."""
+    import threading as _threading
+
+    from shotsearch.core import Settings
+
+    started, release, calls = _threading.Event(), _threading.Event(), []
+
+    def slow_ocr(self, image):  # the first image goes through, the second waits
+        calls.append(1)
+        if len(calls) > 1:
+            started.set()
+            release.wait(10)
+        return "text", 0.9
+
+    # one image per batch: the first is committed before the second waits (a cancelled batch is dropped)
+    monkeypatch.setattr("shotsearch.tui.screens.redo_ocr_options",
+                        lambda: IndexOptions(redo_ocr=True, keep_missing=True, batch_size=1))
+
+    async def scenario():
+        indexed.write_settings(Settings(ocr={"Rec.lang_type": "korean"}, folders=(str(pics),)))
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            await until(pilot, lambda: app.overview is not None)
+            assert app.overview.pending.stale_ocr == 5
+            screen = await open_screen(pilot, "m", "ModelsScreen")
+            await pilot.press("o")
+            await until(pilot, lambda: screen.armed == "ocr")
+            stubs.ocr.__class__ = type("SlowOCR", (type(stubs.ocr),), {"__call__": slow_ocr})
+            await pilot.press("enter")
+            await until(pilot, started.is_set)
+            await pilot.press("escape")
+            await until(pilot, lambda: app.screen is app.main)
+            release.set()
+            await until(pilot, lambda: app.writing is None)
+            written = indexed.pending().stale_ocr
+            assert written < 5  # the cancelled run wrote what it had done
+            await until(pilot, lambda: app.overview.pending.stale_ocr == written)
+            assert f"{written} with text from other OCR settings" in app.status_text
+    drive(scenario)
+
+
 def test_redo_ocr_says_everything_it_will_do_and_removes_nothing(indexed, pics, stubs):
     """Before the fix the preview counted new files as "analysed again" and the run, a normal index
     run, also deleted the entries of files that were gone, which the preview never mentioned."""

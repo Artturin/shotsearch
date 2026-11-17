@@ -328,8 +328,6 @@ class IndexScreen(SubScreen):
             return
         self.report = report = message.result
         self._finish(summarize_index(report, self._keep_missing), complete=not report.cancelled)
-        if not report.dry_run:
-            self.app.index_changed()
 
     def on_task_failed(self, message: TaskFailed):
         if message.request == self._run:
@@ -403,8 +401,7 @@ class CategoriesScreen(SubScreen):
         self.busy = False
         self.query_one("#outcome", Static).update(describe_categories(message.result))
         if message.kind == "apply":
-            self._cancel = None
-            self.app.index_changed()
+            self._cancel = None  # the app refreshes what depends on the index (WriteDone)
 
     def on_task_failed(self, message: TaskFailed):
         if message.request == self._request:
@@ -568,7 +565,6 @@ class ModelsScreen(SubScreen):
             else:
                 outcome.update(summarize_index(result, keep_missing=True))
             self.query_one("#bar", ProgressBar).update(total=100, progress=0 if result.cancelled else 100)
-            self.app.index_changed()
             self.run_task("load", 0, functools.partial(load_models, self.core))
 
     def on_task_failed(self, message: TaskFailed):

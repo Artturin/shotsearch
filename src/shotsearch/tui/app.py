@@ -339,9 +339,12 @@ class ShotSearchApp(Tasks, App):
         return True
 
     def on_write_done(self, message: WriteDone):
+        """A write's thread has ended. Its screen may be gone by now (leaving it cancels the run,
+        which still writes what it has done), so the app refreshes what depends on the index."""
         if message.token == self._write_token:
             self.writing = None
             self._update_status()
+        self.index_changed()
 
     def on_task_finished(self, message: TaskFinished):
         if message.kind == "overview" and message.request == self._overview_request:
