@@ -856,6 +856,70 @@ def test_switching_profile_does_not_wait_for_a_model_load(indexed, pics, monkeyp
             core.close()
 
 
+def test_quitting_while_a_task_runs_leaves_its_index_open(indexed, pics, monkeypatch):
+    """At exit the app closed its indexes while a worker thread could still be in a query on one.
+    Closing a connection under another thread's query is undefined: it crashed Python (segfault).
+    Now an index is closed at exit only when no task is running; else the process ending releases it."""
+    import threading as _threading
+
+    from shotsearch.core import create_profile, resolve_profile
+
+    create_profile("work")
+    opened = []
+
+    def open_profile(name, db=None):
+        core = ShotSearch(db, models=indexed.models, profile=resolve_profile(name))
+        opened.append(core)
+        return core
+
+    def spy_close(core, log):
+        close = core.close
+        monkeypatch.setattr(core, "close", lambda: (log.append(1), close()))
+
+    entered, release, done = _threading.Event(), _threading.Event(), _threading.Event()
+    stats = ShotSearch.stats
+
+    def stats_in_progress(self):
+        entered.set()
+        release.wait(5)
+        try:
+            return stats(self)
+        finally:
+            done.set()
+
+    async def quit_while_a_task_runs():
+        app = ShotSearchApp(indexed, open_profile=open_profile)
+        async with app.run_test(size=SIZE) as pilot:
+            assert await app.switch_profile("work")  # an index the app opened, so it closes it at exit
+            await until(pilot, lambda: app.overview is not None and not app.tasks_left_running())
+            spy_close(app.core, closed)
+            monkeypatch.setattr(ShotSearch, "stats", stats_in_progress)
+            app.refresh_overview()  # reads the index stats on a worker thread
+            await until(pilot, entered.is_set)
+        assert closed == [] and app.tasks_left_running()  # the app has quit; the task is still going
+        release.set()  # asyncio.run waits for its worker threads when it ends
+
+    async def quit_when_idle():
+        app = ShotSearchApp(indexed, open_profile=open_profile)
+        async with app.run_test(size=SIZE) as pilot:
+            assert await app.switch_profile("work")
+            await until(pilot, lambda: app.overview is not None and not app.tasks_left_running())
+            spy_close(app.core, closed)
+        assert closed == [1]  # as before: closed at exit
+
+    closed = []
+    try:
+        drive(quit_while_a_task_runs)
+        assert done.wait(5)  # the query finished on an index that was still open
+        monkeypatch.setattr(ShotSearch, "stats", stats)
+        closed = []
+        drive(quit_when_idle)
+    finally:
+        release.set()
+        for core in opened:
+            core.close()
+
+
 def test_a_write_that_ends_after_its_screen_closed_still_refreshes_the_status(indexed, pics, stubs, monkeypatch):
     """Leaving the models screen cancels its run, which still writes the batch it is on. The
     screen is gone when the run ends, so the app refreshes the status line and the results."""

@@ -307,10 +307,20 @@ class ShotSearchApp(Tasks, App):
     def on_unmount(self):
         if self._unsubscribe is not None:
             self._unsubscribe()
-        for core in (*self._opened, *(core for _, core in self._retiring)):
-            core.close()
+        cores = [*self._opened, *(core for _, core in self._retiring)]
         self._opened.clear()
         self._retiring.clear()
+        if self.tasks_left_running():
+            return  # see tasks_left_running: the process ending releases them
+        for core in cores:
+            core.close()
+
+    def tasks_left_running(self) -> bool:
+        """A task's thread may still be inside a query. Closing an index then is unsafe: closing a
+        connection while another thread is in a query on it is undefined, and crashed Python (a
+        segfault at exit). At exit the indexes are then left open, and the process ending releases
+        them. Errs on the side of "running": a task that ended just before the app stopped counts."""
+        return bool(self._running_tasks)
 
     def _on_model_status(self, status):
         self.post_message(ModelStatusChanged(status))
@@ -470,5 +480,6 @@ def run(db_path: Path | None = None, device: str | None = None, profile: str | N
     try:
         app.run()
     finally:
-        core.close()
+        if not app.tasks_left_running():
+            core.close()
     return app.return_code or 0
