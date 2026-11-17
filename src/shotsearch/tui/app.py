@@ -5,11 +5,11 @@ import functools
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, cast
 
 from textual import events
 from textual.app import App, ComposeResult
-from textual.binding import Binding
+from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical
 from textual.content import Content
 from textual.reactive import reactive
@@ -35,7 +35,7 @@ from shotsearch.core import (
     ShotsearchError,
     resolve_profile,
 )
-from shotsearch.tui.images import RENDERERS, choose_renderer, decode_preview, ensure_full_colour
+from shotsearch.tui.images import RENDERERS, BaseImage, choose_renderer, decode_preview, ensure_full_colour
 from shotsearch.tui.results import ResultsList
 from shotsearch.tui.screens import (
     CategoriesScreen,
@@ -60,7 +60,7 @@ def load_preview(core: ShotSearch, path: str):
 class MainScreen(Tasks, Screen):
     """Search bar on top, the results on the left, a preview of the highlighted one on the right."""
 
-    BINDINGS: ClassVar[list[Binding]] = [
+    BINDINGS: ClassVar[list[BindingType]] = [
         # priority: the app runs it before handing the following keys to whatever has focus, so
         # "/nixos" typed fast or pasted lands in the field (otherwise "i" would open the index screen)
         Binding("slash", "focus_search", "Search", key_display="/", priority=True),
@@ -114,9 +114,10 @@ class MainScreen(Tasks, Screen):
 
     def current_query(self) -> SearchQuery:
         limit = self.query_one("#limit", Input).value
+        mode = self.query_one("#mode", Select).value
         category = self.query_one("#category", Select).value
         return SearchQuery(text=self.query_one("#query", Input).value.strip(),
-                           mode=self.query_one("#mode", Select).value,
+                           mode=mode if isinstance(mode, SearchMode) else SearchMode.HYBRID,
                            category=category if isinstance(category, str) and category else None,
                            limit=max(1, int(limit)) if limit.strip().lstrip("-").isdigit() else DEFAULT_LIMIT)
 
@@ -185,7 +186,7 @@ class MainScreen(Tasks, Screen):
             current = self.results.current
             if current is None or current.path != path:
                 return
-            self.query_one("#preview-image").image = image
+            self.query_one("#preview-image", BaseImage).image = image
             self.query_one("#preview-info", Static).update(self._preview_text(current, record, image is None))
 
     def on_task_failed(self, message: TaskFailed):
@@ -215,7 +216,7 @@ class MainScreen(Tasks, Screen):
         self._preview_request += 1
         result = message.result
         if result is None:
-            self.query_one("#preview-image").image = None
+            self.query_one("#preview-image", BaseImage).image = None
             self.query_one("#preview-info", Static).update("")
             return
         self.query_one("#preview-info", Static).update(self._preview_text(result, None, False).replace(
@@ -263,7 +264,7 @@ class ShotSearchApp(Tasks, App):
     ENABLE_COMMAND_PALETTE = False
     CSS_PATH = "app.tcss"
     TITLE = "shotsearch"
-    BINDINGS: ClassVar[list[Binding]] = [
+    BINDINGS: ClassVar[list[BindingType]] = [
         Binding("q", "quit", "Quit"),
         Binding("exclamation_mark", "messages", "Messages", key_display="!"),
     ]
@@ -295,7 +296,7 @@ class ShotSearchApp(Tasks, App):
 
     @property
     def main(self) -> MainScreen:
-        return self.screen_stack[0]
+        return cast(MainScreen, self.screen_stack[0])  # get_default_screen
 
     def on_mount(self):
         self.begin_capture_print(self)  # prints and warnings must never reach the terminal under the UI

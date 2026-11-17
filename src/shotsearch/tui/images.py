@@ -32,12 +32,12 @@ def inside_tmux(environ: Mapping[str, str] = os.environ) -> str | None:
 if inside_tmux() == "TERM":
     textual_image._tmux.IS_TMUX = True
 
-from textual_image.widget import HalfcellImage, SixelImage, TGPImage, UnicodeImage
+from textual_image.widget import BaseImage, HalfcellImage, SixelImage, TGPImage, UnicodeImage
 from textual_image.widget import Image as AutoImage
 
 from shotsearch.core import load_thumbnail
 
-RENDERERS = {
+RENDERERS: dict[str, type[BaseImage]] = {
     "auto": AutoImage,        # what the terminal reported: kitty graphics, Sixel, or coloured cells
     "kitty": TGPImage,        # kitty graphics protocol
     "sixel": SixelImage,

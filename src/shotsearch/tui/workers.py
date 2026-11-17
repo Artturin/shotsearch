@@ -7,18 +7,22 @@ progress callback into messages, which Textual delivers on the app's own thread.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from textual import work
 from textual.message import Message
 
 from shotsearch.core import ModelStatus, ProgressEvent
 
+if TYPE_CHECKING:
+    from shotsearch.tui.app import ShotSearchApp
+
 
 class TaskFinished(Message):
     """A background call returned. `request` is the id it was started with, so a handler
     can drop results that a newer request has overtaken."""
 
-    def __init__(self, kind: str, request: int, result: object):
+    def __init__(self, kind: str, request: int, result: Any):  # whatever the call returned: `kind` says what
         super().__init__()
         self.kind, self.request, self.result = kind, request, result
 
@@ -67,6 +71,10 @@ class Tasks:
     The messages are posted to the object that started the task, so its
     `on_task_finished` / `on_task_failed` / `on_task_progress` handle them.
     """
+
+    if TYPE_CHECKING:
+        @property
+        def app(self) -> ShotSearchApp: ...  # Textual says App; every task runs in ShotSearchApp
 
     def run_task(self, kind: str, request: int, fn: Callable, *, with_progress: bool = False,
                  write: str | None = None) -> bool:

@@ -194,7 +194,7 @@ class MainWindow(QMainWindow):
         self._restore_recent_folders()
         try:
             self.search_bar.set_mode(SearchMode(s.value("search/mode", SearchMode.HYBRID.value)))
-            self.search_bar.limit_spin.setValue(int(s.value("search/limit", self.search_bar.limit_spin.value())))
+            self.search_bar.limit_spin.setValue(int(str(s.value("search/limit", self.search_bar.limit_spin.value()))))
         except (TypeError, ValueError):
             pass  # a settings file from somewhere else: keep the defaults
 
@@ -207,7 +207,9 @@ class MainWindow(QMainWindow):
         folders = self._settings.value(self._folders_key(), [])
         if isinstance(folders, str):  # QSettings returns a one-element list as a plain string
             folders = [folders]
-        self.index_panel.set_recent_folders([f for f in folders or [] if isinstance(f, str) and f])
+        elif not isinstance(folders, list):  # nothing saved, or a settings file from somewhere else
+            folders = []
+        self.index_panel.set_recent_folders([f for f in folders if isinstance(f, str) and f])
 
     def _save_settings(self):
         s = self._settings

@@ -49,7 +49,9 @@ class IndexPanel(QWidget):
         self.folder_combo.setEditable(True)
         self.folder_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.folder_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.folder_combo.lineEdit().setPlaceholderText("Folder with screenshots or memes")
+        line_edit = self.folder_combo.lineEdit()
+        assert line_edit is not None  # an editable combo box has one
+        line_edit.setPlaceholderText("Folder with screenshots or memes")
         self.browse_button = QPushButton("&Browse…", self)
 
         self.dry_run_check = QCheckBox("&Dry run (show what would change, write nothing)", self)
@@ -105,7 +107,7 @@ class IndexPanel(QWidget):
         self.browse_button.clicked.connect(self.on_browse_clicked)
         self.start_button.clicked.connect(self.on_start_clicked)
         self.cancel_button.clicked.connect(self.on_cancel_clicked)
-        self.folder_combo.lineEdit().returnPressed.connect(self.on_start_clicked)
+        line_edit.returnPressed.connect(self.on_start_clicked)
         self.all_folders_check.toggled.connect(self.on_all_folders_toggled)
 
     # -- state ---------------------------------------------------------------- #
@@ -234,7 +236,7 @@ class IndexPanel(QWidget):
 
     @Slot(int, object)
     def on_progress(self, run: int, event: ProgressEvent):
-        if run != self._run or not self.is_running():
+        if run != self._run or self._cancel is None:  # not running
             return
         if event.stage in (Stage.SCAN, Stage.MODELS):
             self.progress_bar.setRange(0, 0)

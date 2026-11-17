@@ -149,7 +149,9 @@ class CategoriesDialog(QDialog):
     def on_add_clicked(self):
         row = self._append_row()
         self.table.setCurrentCell(row, 0)
-        self.table.editItem(self.table.item(row, 0))
+        item = self.table.item(row, 0)
+        if item is not None:  # _append_row filled the row
+            self.table.editItem(item)
 
     @Slot()
     def on_remove_clicked(self):

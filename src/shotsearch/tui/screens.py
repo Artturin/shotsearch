@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from textual.app import ComposeResult
-from textual.binding import Binding
+from textual.binding import Binding, BindingType
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.screen import Screen
@@ -44,7 +44,7 @@ from shotsearch.core import (
     list_profiles,
     resolve_profile,
 )
-from shotsearch.tui.images import RENDERERS, decode_preview
+from shotsearch.tui.images import RENDERERS, BaseImage, decode_preview
 from shotsearch.tui.workers import TaskFailed, TaskFinished, TaskProgress, Tasks
 
 OPENER_WATCH_SECONDS = 10.0  # how long the opener's output is collected for the messages screen
@@ -111,7 +111,7 @@ class StatusBar(Static):
 class SubScreen(Tasks, Screen):
     """A screen above the main one: escape goes back; it has the status line and the key footer."""
 
-    BINDINGS: ClassVar[list[Binding]] = [Binding("escape", "back", "Back")]
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("escape", "back", "Back")]
 
     @property
     def core(self) -> ShotSearch:
@@ -136,7 +136,7 @@ def load_detail(core: ShotSearch, path: str):
 class DetailScreen(SubScreen):
     """One result large: the image, what the index holds for it, and the OCR text."""
 
-    BINDINGS: ClassVar[list[Binding]] = [
+    BINDINGS: ClassVar[list[BindingType]] = [
         Binding("y", "copy_path", "Copy path"),
         Binding("t", "copy_text", "Copy text"),
         Binding("o", "open_folder", "Open folder"),
@@ -177,7 +177,7 @@ class DetailScreen(SubScreen):
         self.text = record.ocr_text if record else ""
         self.query_one("#detail-text", TextArea).load_text(self.text)
         if image is not None:
-            self.query_one("#detail-image").image = image
+            self.query_one("#detail-image", BaseImage).image = image
 
     def action_copy_path(self):
         self.app.copy_to_clipboard(self.result.path)
@@ -198,7 +198,7 @@ class DetailScreen(SubScreen):
 class IndexScreen(SubScreen):
     """Index a folder: options, progress with the current file, cancel, and a summary."""
 
-    BINDINGS: ClassVar[list[Binding]] = [
+    BINDINGS: ClassVar[list[BindingType]] = [
         Binding("escape", "back", "Back (cancels a run)"),
         Binding("ctrl+x", "cancel", "Cancel run"),
     ]
@@ -285,7 +285,7 @@ class IndexScreen(SubScreen):
         self.query_one("#current", Static).update("Scanning…")
 
     def action_cancel(self):
-        if self.indexing():
+        if self._cancel is not None:  # indexing
             self._cancel.cancel()
             self.query_one("#cancel", Button).disabled = True
             self.query_one("#current", Static).update("Cancelling…")
@@ -301,7 +301,7 @@ class IndexScreen(SubScreen):
             self._cancel.cancel()
 
     def on_task_progress(self, message: TaskProgress):
-        if message.request != self._run or not self.indexing():
+        if message.request != self._run or self._cancel is None:  # not indexing
             return
         event = message.event
         bar = self.query_one("#bar", ProgressBar)
@@ -341,7 +341,7 @@ class IndexScreen(SubScreen):
 class CategoriesScreen(SubScreen):
     """Edit the category list as text, preview what recategorizing would do, then apply."""
 
-    BINDINGS: ClassVar[list[Binding]] = [
+    BINDINGS: ClassVar[list[BindingType]] = [
         Binding("ctrl+p", "preview", "Preview (dry run)"),
         Binding("ctrl+s", "apply", "Apply"),
     ]
@@ -450,7 +450,7 @@ class ModelsScreen(SubScreen):
     """The models in use (read-only; change them in config.json or the GUI) and the two
     operations that bring the index up to date with them, each behind a dry-run preview."""
 
-    BINDINGS: ClassVar[list[Binding]] = [
+    BINDINGS: ClassVar[list[BindingType]] = [
         Binding("r", "preview('reembed')", "Re-embed: preview"),
         Binding("o", "preview('ocr')", "Redo OCR text: preview"),
         Binding("enter", "run", "Run what was previewed"),
@@ -609,7 +609,7 @@ def describe_profiles(current: ShotSearch) -> list[tuple[str, str]]:
 class ProfilesScreen(SubScreen):
     """Pick the profile to work in, or make a new one."""
 
-    BINDINGS: ClassVar[list[Binding]] = [Binding("n", "new", "New profile")]
+    BINDINGS: ClassVar[list[BindingType]] = [Binding("n", "new", "New profile")]
 
     def compose(self) -> ComposeResult:
         yield Label("Profiles (enter switches; n makes a new one)")

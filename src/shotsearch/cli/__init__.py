@@ -15,7 +15,6 @@ not re-analysed.
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import os
 import sys
@@ -444,8 +443,12 @@ def build_parser():
                         help="index database (may also be given before the command)")
     common.add_argument("--profile", default=argparse.SUPPRESS, metavar="NAME",
                         help="profile to use (may also be given before the command)")
-    sub = ap.add_subparsers(dest="cmd", required=True, parser_class=functools.partial(
-        argparse.ArgumentParser, parents=[common]))
+
+    class CommandParser(argparse.ArgumentParser):  # every command also takes --db and --profile
+        def __init__(self, **kwargs):
+            super().__init__(parents=[common], **kwargs)
+
+    sub = ap.add_subparsers(dest="cmd", required=True, parser_class=CommandParser)
 
     p = sub.add_parser("index", help="add/update images (also handles moves, duplicates, deletions)")
     p.add_argument("paths", nargs="*", help="directories or image files (default: \"folders\" in config.json)")

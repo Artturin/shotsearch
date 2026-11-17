@@ -64,7 +64,9 @@ class SettingsDialog(QDialog):
         self.model_combo = QComboBox(self)
         self.model_combo.setEditable(True)
         self.model_combo.addItems(KNOWN_MODELS)
-        self.model_combo.lineEdit().setPlaceholderText("Not set: keep the model the index was built with")
+        line_edit = self.model_combo.lineEdit()
+        assert line_edit is not None  # an editable combo box has one
+        line_edit.setPlaceholderText("Not set: keep the model the index was built with")
         self.model_combo.setToolTip("A SigLIP model from Hugging Face. Larger ones search better and are slower.")
         self.index_model_label = plain_label(self)
         self.device_combo = QComboBox(self)

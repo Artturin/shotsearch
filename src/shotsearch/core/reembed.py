@@ -15,7 +15,7 @@ from shotsearch.core.categories import categories_fingerprint
 from shotsearch.core.db import has_embeddings, has_table, set_meta, stored_model
 from shotsearch.core.images import load_image
 from shotsearch.core.indexer import chunks, embed_each
-from shotsearch.core.models import ModelManager, classify
+from shotsearch.core.models import EmbedderLike, ModelManager, classify
 from shotsearch.core.types import CancelToken, ProgressCallback, ProgressEvent, ReembedReport, Stage
 
 
@@ -65,17 +65,18 @@ class _Stager:
         self.emb = self.cat_emb = None
         self.done = self.total = 0
 
-    def _load(self):
+    def _load(self) -> EmbedderLike:
         if self.emb is None:
             if self.progress:
                 self.progress(ProgressEvent(Stage.MODELS, message="loading models"))
             self.emb = self.models.embedder(self.target)
             self.cat_emb = self.emb.texts(list(self.cats.values()))
+        return self.emb
 
     def stage(self, todo: list[tuple[str, str]]) -> bool:
         """Embed and stage `todo`; False if cancelled (the unfinished batch is dropped, staged ones stay)."""
         import numpy as np
-        self._load()
+        emb = self._load()
         self.total += len(todo)
         if self.progress:
             self.progress(ProgressEvent(Stage.REEMBED, current=self.done, total=self.total))
@@ -99,14 +100,14 @@ class _Stager:
                     return False
                 ok = [r for r in rows if r["error"] is None]
                 embedded = []
-                for r, vec in zip(ok, embed_each(self.emb, images)):
+                for r, vec in zip(ok, embed_each(emb, images)):
                     if isinstance(vec, Exception):
                         r["error"] = f"embedding failed: {vec}"
                     else:
                         embedded.append((r, vec))
                 if embedded:
                     vecs = np.stack([vec for _, vec in embedded])
-                    labels = classify(vecs, self.cat_emb, cat_names, self.emb.scale)
+                    labels = classify(vecs, self.cat_emb, cat_names, emb.scale)
                     for (r, _), vec, (cat, score) in zip(embedded, vecs, labels):
                         r["embedding"] = vec.astype(np.float32).tobytes()
                         r["category"], r["category_score"] = cat, score
