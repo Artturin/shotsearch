@@ -115,7 +115,7 @@ class IndexPanel(QWidget):
 
     def set_core(self, core: ShotSearch):
         """Index into another profile from now on. A run still in flight is cancelled and its
-        result ignored; the caller waits for the workers."""
+        result ignored; it ends in the write pool, ahead of any run started here next."""
         self.cancel()
         self._core = core
         self._run += 1

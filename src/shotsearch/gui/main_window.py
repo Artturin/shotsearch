@@ -56,6 +56,7 @@ class MainWindow(QMainWindow):
         self._core = core
         self._open_profile = open_profile
         self._opened: list[ShotSearch] = []  # cores this window opened, to close
+        self._retired: list[ShotSearch] = []  # left by a profile switch; closed once their tasks are done
         self._settings = settings if settings is not None else QSettings()
         self._search_request = 0    # newest search; results of older ones are dropped
         self._overview_request = 0
@@ -229,7 +230,9 @@ class MainWindow(QMainWindow):
 
     def switch_profile(self, name: str | None) -> bool:
         """Put the window on another profile (or reopen the current one, after its index file
-        was changed). Running work is cancelled and waited for first. False if it cannot be opened."""
+        was changed). Running work is cancelled but not waited for: a model load cannot be cancelled
+        and takes seconds (minutes when downloaded). Its results are dropped by request id, and the old
+        index is closed once its tasks are done. False if the profile cannot be opened."""
         if self._open_profile is None:
             return False
         try:
@@ -242,13 +245,15 @@ class MainWindow(QMainWindow):
         self._search_request += 1
         self._overview_request += 1
         self.index_panel.cancel()
-        self.runner.drain()
 
         old, self._core = self._core, core
         self._opened.append(core)
         if old in self._opened:
             self._opened.remove(old)
-            old.close()
+            self._retired.append(old)
+            self.runner.retire(functools.partial(self._close_retired, old))
+        else:
+            self.runner.retire()  # the caller opened it and closes it
         self.detail_pane.set_core(core)
         self.index_panel.set_core(core)
         for dialog in (self._categories_dialog, self._settings_dialog):  # re-pointed, never deleted: one of
@@ -265,6 +270,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Profile: {core.profile.label}", 3000)
         self.refresh_overview()
         return True
+
+    def _close_retired(self, core: ShotSearch):
+        if core in self._retired:
+            self._retired.remove(core)
+            core.close()
 
     @Slot()
     def on_profile_menu_about_to_show(self):
@@ -474,8 +484,9 @@ class MainWindow(QMainWindow):
         self.hide()  # the wait below can take a moment (an OCR batch, a model load): don't look hung
         self.runner.shutdown()
         self.model_bridge.stop()
-        for core in self._opened:
+        for core in (*self._opened, *self._retired):
             core.close()
         self._opened.clear()
+        self._retired.clear()
         event.accept()
         super().closeEvent(event)

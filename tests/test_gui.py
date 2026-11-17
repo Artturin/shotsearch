@@ -29,7 +29,7 @@ from shotsearch.core import (
     resolve_profile,
 )
 from shotsearch.gui import MainWindow
-from shotsearch.gui.app import configure_platform, quiet_known_qt_noise, starting_profile
+from shotsearch.gui.app import configure_platform, profile_opener, quiet_known_qt_noise, starting_profile
 from shotsearch.gui.categories_dialog import CategoriesDialog
 from shotsearch.gui.images import decode_thumbnail
 from shotsearch.gui.settings_dialog import SettingsDialog
@@ -733,11 +733,11 @@ def profile_window(qtbot, stubs, settings, pics, tmp_path):
     earlier = ShotSearch(models=Stubs().manager(), profile=resolve_profile("work"))
     earlier.index(IndexOptions(paths=[pics]))
     earlier.close()
-    models = stubs.manager()  # one manager for every profile, as in the real application
+    opener = profile_opener(stubs.manager(), device="cpu")  # as in the real application; cpu like the stubs
     opened = []
 
     def open_profile(name, db=None):
-        core = ShotSearch(db, models=models, profile=resolve_profile(name))
+        core = opener(name, db)
         opened.append(core)
         return core
 
@@ -785,7 +785,7 @@ def test_profile_menu_switches_the_window_to_another_index(qtbot, profile_window
     assert w.statusBar().currentMessage() == "no profile 'nope'; there is: default, work"
 
 
-def test_switching_profile_cancels_running_work_and_waits(qtbot, profile_window, stubs, tmp_path):
+def test_switching_profile_cancels_running_work_without_waiting(qtbot, profile_window, stubs, tmp_path):
     w = profile_window
     folder = tmp_path / "shots"
     for i in range(40):
@@ -808,9 +808,10 @@ def test_switching_profile_cancels_running_work_and_waits(qtbot, profile_window,
     default_core = w.core
 
     assert w.switch_profile("work")
-    # the index run was cancelled and waited for; only the new profile's overview may be loading now
-    assert w.runner.write_pool.activeThreadCount() == 0 and w.runner.active_count <= 1
-    assert len(calls) < 40 and not panel.is_running() and panel.start_button.isEnabled()
+    # the index run was cancelled; it stops after the image it is on, and the switch did not wait for that
+    assert not panel.is_running() and panel.start_button.isEnabled()
+    qtbot.waitUntil(lambda: w.runner.write_pool.activeThreadCount() == 0, timeout=WAIT)
+    assert len(calls) < 40
     assert panel.summary_edit.toPlainText() == ""  # the cancelled run of the other profile reports nothing here
     done = len(calls)
     qtbot.wait(100)
@@ -818,6 +819,69 @@ def test_switching_profile_cancels_running_work_and_waits(qtbot, profile_window,
     qtbot.waitUntil(lambda: w.stats_label.text().startswith("5 images"), timeout=WAIT)
     assert default_core.stats().total < 40  # that index kept what was committed, no more
     search(qtbot, w, "red", SearchMode.SEMANTIC, expect=5)  # and the window works on the new profile
+
+
+def test_switching_profile_does_not_wait_for_a_model_load(qtbot, profile_window, monkeypatch):
+    """A model load cannot be cancelled and takes seconds (minutes when it is downloaded). Switching
+    profile waited for it on the GUI thread: setting the device took the load lock, and the window
+    waited for every running task. Now the switch returns at once; the old index is closed after
+    the load, and the result that was waiting for it is dropped."""
+    w = profile_window
+    assert w.switch_profile("work")  # a profile the window opened itself, so it closes it again
+    qtbot.waitUntil(lambda: w.stats_label.text().startswith("5 images"), timeout=WAIT)
+    work = w.core
+    closed = []
+    close = work.close
+    monkeypatch.setattr(work, "close", lambda: (closed.append(1), close()))
+
+    loading, release = threading.Event(), threading.Event()
+    original_init = StubEmbedder.__init__
+
+    def slow_init(self, *args, **kwargs):
+        loading.set()
+        release.wait(5)
+        original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(StubEmbedder, "__init__", slow_init)
+    w.search_bar.set_mode(SearchMode.SEMANTIC)
+    w.search_bar.query_edit.setText("red")
+    w.search_bar.request_search()  # the first description search loads the model
+    qtbot.waitUntil(loading.is_set, timeout=WAIT)
+
+    start = time.monotonic()
+    assert w.switch_profile(None)
+    assert time.monotonic() - start < 1
+    assert w.core.profile.label == "default" and not closed  # the load still runs for the old index
+    qtbot.waitUntil(lambda: w.stats_label.text().startswith("0 images"), timeout=WAIT)  # the window carries on
+
+    release.set()
+    qtbot.waitUntil(lambda: closed == [1], timeout=WAIT)
+    assert w.results_model.rowCount() == 0  # the old index's results did not land
+    search(qtbot, w, "red", SearchMode.SEMANTIC, expect=0)  # the loaded model serves the new profile
+
+
+def test_task_runner_retire_drops_queued_tasks_and_reports_when_running_ones_end(qtbot):
+    from shotsearch.gui.workers import Task, TaskRunner
+
+    runner = TaskRunner()
+    release, ran, done = threading.Event(), [], []
+
+    def blocking():
+        release.wait(5)
+        ran.append("running")
+
+    runner.submit(Task(1, blocking), runner.write_pool)
+    runner.submit(Task(2, lambda: ran.append("queued")), runner.write_pool)  # one thread: it waits
+    qtbot.waitUntil(lambda: runner.write_pool.activeThreadCount() == 1, timeout=WAIT)
+    runner.retire(lambda: done.append(1))
+    assert runner.active_count == 1 and not done  # the queued one is gone; the running one goes on
+    release.set()
+    qtbot.waitUntil(lambda: done == [1], timeout=WAIT)
+    qtbot.wait(50)
+    assert ran == ["running"] and runner.active_count == 0
+    runner.retire(lambda: done.append(2))  # nothing running: at once
+    assert done == [1, 2]
+    runner.shutdown()
 
 
 def test_new_profile_from_the_menu(qtbot, profile_window, monkeypatch):

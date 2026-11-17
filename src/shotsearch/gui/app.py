@@ -45,6 +45,17 @@ def starting_profile(requested: str | None, settings: QSettings) -> str | None:
     return last if isinstance(last, str) and last in list_profiles() else None
 
 
+def profile_opener(models: ModelManager, device: str | None = None):
+    """The window's `open_profile(name, db=None)`: every profile shares `models` (they stay loaded
+    across a switch) and uses `device`, else the one in the profile's config.json."""
+
+    def open_profile(name: str | None, db: Path | None = None) -> ShotSearch:
+        core = ShotSearch(db, models=models, profile=resolve_profile(name))
+        models.set_device(device or core.settings().device)  # never waits for a model load
+        return core
+    return open_profile
+
+
 def run(db_path: Path | None = None, device: str | None = None, argv: list[str] | None = None,
         profile: str | None = None) -> int:
     """`device` overrides config.json, `db_path` the profile's index, for this run."""
@@ -58,12 +69,7 @@ def run(db_path: Path | None = None, device: str | None = None, argv: list[str] 
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C in the terminal ends the app
 
     models = ModelManager()  # shared by every profile the window opens: models stay loaded across a switch
-
-    def open_profile(name: str | None, db: Path | None = None) -> ShotSearch:
-        core = ShotSearch(db, models=models, profile=resolve_profile(name))
-        models.set_device(device or core.settings().device)
-        return core
-
+    open_profile = profile_opener(models, device)
     try:
         core = open_profile(starting_profile(profile, QSettings()), db_path)
     except ShotsearchError as e:  # an unknown profile, or a config.json that cannot be read

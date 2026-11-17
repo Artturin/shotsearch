@@ -5,6 +5,7 @@ search, stats and dry runs stay fast.
 """
 from __future__ import annotations
 
+import contextlib
 import threading
 from collections.abc import Callable
 from typing import Protocol
@@ -153,12 +154,15 @@ class ModelManager:
     Safe to call from several threads: a load happens under a lock, so concurrent
     callers wait for and share the same instance. `status` describes the embedding
     model (the slow one); listeners are called on whichever thread changed it.
+    `set_device` never waits for that lock (it is called on the GUI thread when a
+    profile is opened, and a load can take minutes).
     """
 
     def __init__(self, device: str = "auto", *, download_progress: bool = False,
                  embedder_factory: Callable[..., EmbedderLike] | None = None,
                  ocr_factory: Callable[..., Callable] | None = None):
-        self.device = device
+        self._device = device                 # what the loaded models use (guarded by _load_lock)
+        self._next_device: str | None = None  # asked for during a load; applied when the lock is next free
         self._download_progress = download_progress
         self._embedder_factory = embedder_factory
         self._ocr_factory = ocr_factory or OCR
@@ -196,8 +200,34 @@ class ModelManager:
 
     # -- models --------------------------------------------------------------- #
 
-    def embedder(self, model_name: str) -> EmbedderLike:
+    @property
+    def device(self) -> str:
+        """The torch device asked for last. Models loading on the previous one load again on this one."""
+        with self._state_lock:
+            return self._next_device or self._device
+
+    @contextlib.contextmanager
+    def _locked(self):
+        """Hold the load lock; a device change asked for meanwhile is applied on the way in and out."""
         with self._load_lock:
+            self._apply_next_device()
+            try:
+                yield
+            finally:
+                self._apply_next_device()
+
+    def _apply_next_device(self):
+        """Under the load lock: switch to the device asked for, dropping the models loaded on the old one."""
+        with self._state_lock:
+            device, self._next_device = self._next_device, None
+            if device is None or device == self._device:
+                return
+            self._device = device
+        self._embedders.clear()
+        self._set_status(ModelStatus())
+
+    def embedder(self, model_name: str) -> EmbedderLike:
+        with self._locked():
             emb = self._embedders.get(model_name)
             if emb is not None:
                 return emb
@@ -207,9 +237,9 @@ class ModelManager:
                 self._set_status(ModelStatus(ModelState.LOADING, name, f"downloading {name}", downloading=True))
             try:
                 if self._embedder_factory:
-                    emb = self._embedder_factory(model_name, self.device)
+                    emb = self._embedder_factory(model_name, self._device)
                 else:
-                    emb = Embedder(model_name, self.device, on_download=on_download,
+                    emb = Embedder(model_name, self._device, on_download=on_download,
                                    download_progress=self._download_progress)
             except BaseException as e:
                 self._set_status(ModelStatus(ModelState.FAILED, model_name, f"{type(e).__name__}: {e}"))
@@ -221,33 +251,35 @@ class ModelManager:
     def ocr(self, params: dict | None = None, threads: int | None = None) -> Callable:
         """An OCR engine for these settings; engines are kept per distinct settings."""
         key = repr((sorted((params or {}).items()), threads))
-        with self._load_lock:
+        with self._locked():
             engine = self._ocrs.get(key)
             if engine is None:
                 engine = self._ocrs[key] = self._ocr_factory(params, threads=threads)
             return engine
 
     def is_loaded(self, model_name: str) -> bool:
-        with self._load_lock:
+        with self._locked():
             return model_name in self._embedders
 
     def set_device(self, device: str):
         """Use another torch device from now on. Loaded embedding models are dropped and load
-        again, on the new device, when next needed."""
-        with self._load_lock:
-            if device == self.device:
-                return
-            self.device = device
-            self._embedders.clear()
-        self._set_status(ModelStatus())
+        again, on the new device, when next needed. Does not wait for a model that is loading:
+        that load finishes on the old device, and the change applies right after it."""
+        with self._state_lock:
+            self._next_device = device
+        if self._load_lock.acquire(blocking=False):  # nothing is loading: apply it now
+            try:
+                self._apply_next_device()
+            finally:
+                self._load_lock.release()
 
     def unload(self, model_name: str):
         """Forget a loaded embedding model, e.g. after the index was switched to another one."""
-        with self._load_lock:
+        with self._locked():
             if self._embedders.pop(model_name, None) is None:
                 return
             remaining = next(iter(self._embedders), None)
-        self._set_status(ModelStatus(ModelState.READY, remaining) if remaining else ModelStatus())
+            self._set_status(ModelStatus(ModelState.READY, remaining) if remaining else ModelStatus())
 
 
 # --------------------------------------------------------------------------- #

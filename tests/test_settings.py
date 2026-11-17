@@ -276,6 +276,37 @@ def test_model_manager_device_change_and_unload(stubs):
     manager.unload("never-loaded")
 
 
+def test_a_device_change_does_not_wait_for_a_model_load(stubs):
+    """Opening a profile sets the device, on the GUI thread. A load holds the load lock for seconds
+    (minutes when the model is downloaded), so set_device must not take it: the load finishes on
+    the old device, and the change applies right after."""
+    import threading
+    import time
+
+    loading, release = threading.Event(), threading.Event()
+
+    def slow_factory(name, device):
+        loading.set()
+        release.wait(5)
+        return stubs.make_embedder(name, device)
+
+    manager = ModelManager(device="cpu", embedder_factory=slow_factory, ocr_factory=stubs.make_ocr)
+    loaded = []
+    thread = threading.Thread(target=lambda: loaded.append(manager.embedder("m")))
+    thread.start()
+    assert loading.wait(5)
+    start = time.monotonic()
+    manager.set_device("cpu")
+    manager.set_device("cuda")
+    assert time.monotonic() - start < 0.5
+    assert manager.device == "cuda"  # what was asked for, at once
+    release.set()
+    thread.join(5)
+    assert loaded[0].device == "cpu"  # the load that was running finished on the old device
+    assert not manager.is_loaded("m") and manager.status.state is ModelState.NOT_LOADED
+    assert manager.embedder("m").device == "cuda"
+
+
 # --------------------------------------------------------------------------- #
 # OCR settings
 # --------------------------------------------------------------------------- #

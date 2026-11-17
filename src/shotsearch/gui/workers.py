@@ -35,6 +35,7 @@ class Task(QRunnable):
         self.key = next(Task._keys)
         self.request_id = request_id
         self.signals = TaskSignals()
+        self.pool: QThreadPool | None = None  # the pool it was submitted to
         self._fn = fn
         self._with_progress = with_progress
 
@@ -66,6 +67,7 @@ class TaskRunner(QObject):
         self.write_pool = self._pool(1)
         self.thumb_pool = self._pool(max(2, min(6, QThread.idealThreadCount() // 2)))
         self._active: dict[int, Task] = {}
+        self._retiring: list[tuple[set[int], Callable[[], None]]] = []  # (keys still running, then call)
         self._closed = False
 
     def _pool(self, threads: int) -> QThreadPool:
@@ -87,6 +89,7 @@ class TaskRunner(QObject):
         if self._closed:
             return False
         self._active[task.key] = task
+        task.pool = pool
         task.signals.done.connect(self.on_task_done)
         pool.start(task, priority)
         return True
@@ -94,18 +97,31 @@ class TaskRunner(QObject):
     @Slot(int)
     def on_task_done(self, key: int):
         self._active.pop(key, None)
+        for entry in list(self._retiring):
+            keys, on_done = entry
+            keys.discard(key)
+            if not keys:
+                self._retiring.remove(entry)
+                on_done()
 
-    def drain(self, timeout_ms: int = -1) -> bool:
-        """Drop queued tasks and wait for the running ones, then carry on accepting work
-        (switching to another index). Cancel long operations first."""
-        for pool in self.pools:
-            pool.clear()
-        drained = True
-        for pool in self.pools:
-            drained = pool.waitForDone(timeout_ms) and drained
-        if drained:
-            self._active.clear()
-        return drained
+    def retire(self, on_done: Callable[[], None] | None = None):
+        """Everything submitted so far is for an index the window no longer uses (it switched
+        profile). Drop what has not started, and call `on_done` on this thread once what is running
+        has finished, e.g. to close that index. Does not wait: a model load cannot be cancelled and
+        takes seconds, minutes when it is downloaded. Cancel long operations first. Results that
+        arrive meanwhile are the callers' to drop (by request id). The write pool's single thread
+        still runs writes one at a time: new ones queue behind a write that is finishing."""
+        running = set()
+        for key, task in list(self._active.items()):
+            if task.pool is not None and task.pool.tryTake(task):  # not started: it never runs
+                del self._active[key]
+            else:
+                running.add(key)
+        if not running:
+            if on_done is not None:
+                on_done()
+        elif on_done is not None:
+            self._retiring.append((running, on_done))
 
     def shutdown(self, timeout_ms: int = -1) -> bool:
         """Drop queued tasks and wait for the running ones. Cancel long operations first.
@@ -113,6 +129,7 @@ class TaskRunner(QObject):
         Returns False if a pool was still busy after `timeout_ms` (-1: wait as long as it takes).
         """
         self._closed = True
+        self._retiring.clear()  # the caller closes what is left
         for pool in self.pools:
             pool.clear()
         drained = True
