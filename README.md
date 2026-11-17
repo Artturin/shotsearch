@@ -245,11 +245,13 @@ Inside tmux, kitty's answer to the start-up check comes back late; the TUI
 reads it off the terminal before starting (up to 1.5 s, usually much less), so
 it does not end up as typed text.
 
-The TUI knows it is inside tmux from `$TMUX`, or from a `$TERM` starting with
-`tmux` when `$TMUX` did not get through, e.g. under `systemd-run`, which does not
-pass the environment on. With `TERM=screen*` and no `$TMUX` it cannot tell tmux
-from GNU screen: pass the variable on (`systemd-run -E TMUX ...`, or `--scope`,
-which keeps the environment).
+The TUI (and textual-image) know they are inside tmux from `$TMUX`. Anything
+that starts the TUI without passing the environment on, like `systemd-run`,
+must pass that variable through: `systemd-run -E TMUX ...`, or `--scope`, which
+keeps the environment. Without it, kitty images do not reach the terminal and
+"auto" cannot ask tmux about it. As a fallback, a `$TERM` starting with `tmux`
+also counts; with `default-terminal` set to anything else (`xterm-kitty`,
+`screen-256color`) nothing shows that the TUI is inside tmux.
 
 `--images auto|kitty|sixel|halfcell|unicode` (or `SHOTSEARCH_TUI_IMAGES`)
 overrides the choice; the messages screen (`!`) shows which one is in use and
