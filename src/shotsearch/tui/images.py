@@ -161,6 +161,17 @@ def choose_renderer(requested: str = "auto", environ: Mapping[str, str] = os.env
     return "halfcell", f"{where}, {in_terminal}{hint}{swallowed}"
 
 
+def ensure_full_colour(renderer: str, environ=os.environ) -> str:
+    """kitty images are drawn as placeholder characters whose colour carries the image's number, so
+    they need 24-bit colour. Textual uses that only when $COLORTERM says so, and things that start
+    the TUI with a clean environment (systemd-run) drop it. Set it when it is missing and the
+    terminal is kitty or kitty images were chosen. Returns a note for the messages screen."""
+    if environ.get("COLORTERM") or not (renderer == "kitty" or "kitty" in environ.get("TERM", "")):
+        return ""
+    environ["COLORTERM"] = "truecolor"
+    return "; set COLORTERM=truecolor (it was missing; kitty images need 24-bit colour)"
+
+
 def cell_size() -> tuple[int, int]:
     """Pixels per terminal cell (width, height), as probed before the app started."""
     try:

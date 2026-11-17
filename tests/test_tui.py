@@ -714,3 +714,17 @@ def test_tmux_found_by_term_alone():
     assert inside_tmux({"TERM": "tmux-256color"}) == "TERM"
     assert inside_tmux({"TERM": "screen-256color"}) is None  # could be GNU screen: do not guess
     assert inside_tmux({"TERM": "xterm-kitty"}) is None
+
+
+@pytest.mark.parametrize(("env", "renderer", "set_it"), [
+    ({"TERM": "xterm-kitty"}, "auto", True),                      # kitty, COLORTERM lost (systemd-run)
+    ({"TERM": "tmux-256color"}, "kitty", True),                   # kitty images chosen
+    ({"TERM": "xterm-kitty", "COLORTERM": "24bit"}, "kitty", False),  # already said: left alone
+    ({"TERM": "xterm-256color"}, "halfcell", False),              # nothing to do with kitty
+])
+def test_kitty_images_get_full_colour(env, renderer, set_it):
+    from shotsearch.tui.images import ensure_full_colour
+    env = dict(env)
+    before = env.get("COLORTERM")
+    note = ensure_full_colour(renderer, env)
+    assert env.get("COLORTERM") == ("truecolor" if set_it else before) and bool(note) == set_it

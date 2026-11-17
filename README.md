@@ -248,7 +248,9 @@ it does not end up as typed text.
 The TUI (and textual-image) know they are inside tmux from `$TMUX`. Anything
 that starts the TUI without passing the environment on, like `systemd-run`,
 must pass that variable through: `systemd-run -E TMUX ...`, or `--scope`, which
-keeps the environment. Without it, kitty images do not reach the terminal and
+keeps the environment. (`COLORTERM` gets lost the same way; kitty images need the
+24-bit colour it announces, so the TUI sets `COLORTERM=truecolor` itself when it
+is missing and the terminal is kitty or `--images kitty` was chosen.) Without it, kitty images do not reach the terminal and
 "auto" cannot ask tmux about it. As a fallback, a `$TERM` starting with `tmux`
 also counts; with `default-terminal` set to anything else (`xterm-kitty`,
 `screen-256color`) nothing shows that the TUI is inside tmux.

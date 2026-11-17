@@ -34,7 +34,7 @@ from shotsearch.core import (
     ShotsearchError,
     resolve_profile,
 )
-from shotsearch.tui.images import RENDERERS, choose_renderer, decode_preview
+from shotsearch.tui.images import RENDERERS, choose_renderer, decode_preview, ensure_full_colour
 from shotsearch.tui.results import ResultsList
 from shotsearch.tui.screens import (
     CategoriesScreen,
@@ -373,6 +373,7 @@ def run(db_path: Path | None = None, device: str | None = None, profile: str | N
 
     core = open_profile(profile, db_path)
     renderer, note = choose_renderer(images or os.environ.get("SHOTSEARCH_TUI_IMAGES") or "auto")
+    note += ensure_full_colour(renderer)  # before the app exists: Textual picks its colours then
     app = ShotSearchApp(core, open_profile=open_profile, images=renderer, images_note=note)
     try:
         app.run()
