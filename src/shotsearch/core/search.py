@@ -29,10 +29,10 @@ def text_search(con, query, limit, category):
                "FROM files_fts JOIN files f ON f.id = files_fts.rowid "
                f"WHERE files_fts MATCH ?{cat_sql} ORDER BY bm25(files_fts) LIMIT ?")
         rows = con.execute(sql, [expr, *cat_arg, limit]).fetchall()
-    else:
-        like = f"%{query}%"
+    else:  # every word too short for the trigram index: a substring match, with % and _ taken literally
+        like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         sql = (f"SELECT f.id, NULL AS snip FROM files f "
-               f"WHERE (f.ocr_text LIKE ? OR f.description LIKE ?){cat_sql} LIMIT ?")
+               f"WHERE (f.ocr_text LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\'){cat_sql} LIMIT ?")
         rows = con.execute(sql, [like, like, *cat_arg, limit]).fetchall()
     return [(r["id"], r["snip"]) for r in rows]
 

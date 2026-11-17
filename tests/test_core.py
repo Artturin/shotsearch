@@ -599,6 +599,19 @@ def test_migration_adds_the_generation_and_its_triggers(indexed, pics):
         later.close()
 
 
+def test_short_queries_match_percent_and_underscore_literally(app, tmp_path):
+    """Queries whose words are all under 3 characters fall back to LIKE, where % and _ are wildcards."""
+    con = app.db.writer()
+    with con:
+        con.executemany("INSERT INTO files(path, ocr_text) VALUES (?, ?)", [
+            (str(tmp_path / "sale.png"), "50% off"), (str(tmp_path / "plain.png"), "5000 items"),
+            (str(tmp_path / "snake.png"), "a_b"), (str(tmp_path / "other.png"), "axb"),
+            (str(tmp_path / "slash.png"), "c\\d")])
+    assert names(app.search(SearchQuery("0%", SearchMode.TEXT))) == ["sale.png"]
+    assert names(app.search(SearchQuery("_b", SearchMode.TEXT))) == ["snake.png"]
+    assert names(app.search(SearchQuery("\\", SearchMode.TEXT))) == ["slash.png"]  # the escape character itself
+
+
 def test_text_search_limit_above_pool(app, tmp_path):
     from shotsearch.core.config import SEARCH_POOL
     con = app.db.writer()
