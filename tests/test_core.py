@@ -1,0 +1,556 @@
+"""The core through its public API (`ShotSearch`), with stub models."""
+import ast
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+from conftest import CATEGORIES, make_image
+from PIL import Image
+
+import shotsearch.core
+from shotsearch.core import (
+    DEFAULT_CATEGORIES,
+    CancelToken,
+    CategoriesError,
+    CategoriesExistError,
+    EmptyQueryError,
+    IndexOptions,
+    ModelManager,
+    ModelMismatchError,
+    ModelState,
+    NoEmbeddingsError,
+    NotIndexedError,
+    PathNotFoundError,
+    SearchMode,
+    SearchQuery,
+    Stage,
+    UnknownCategoryError,
+    load_image,
+    load_thumbnail,
+)
+from shotsearch.core.categories import categories_fingerprint, categories_stale
+from shotsearch.core.db import connect, set_meta
+from shotsearch.core.models import classify
+
+
+def opts(*paths, **kw):
+    return IndexOptions(paths=list(paths), **{"jobs": 2, **kw})
+
+
+def dump(db_path):
+    """Everything in the index, for before/after comparisons."""
+    con = sqlite3.connect(db_path)
+    try:
+        return (con.execute("SELECT * FROM files ORDER BY path").fetchall(),
+                con.execute("SELECT * FROM meta ORDER BY key").fetchall())
+    finally:
+        con.close()
+
+
+def names(results):
+    return [Path(r.path).name for r in results]
+
+
+# --------------------------------------------------------------------------- #
+# indexing
+# --------------------------------------------------------------------------- #
+
+def test_index_analyses_and_labels_every_image(app, pics, stubs):
+    events = []
+    report = app.index(opts(pics), progress=events.append)
+    assert (report.analysed, report.errors, report.cancelled, report.dry_run) == (5, 0, False, False)
+    assert len(report.plan.analyse) == 5 and report.plan.model == "google/siglip2-base-patch16-224"
+
+    st = app.stats()
+    assert (st.total, st.with_text, st.errors) == (5, 5, 0)
+    assert {c.name: c.count for c in st.categories} == {"reddish": 3, "greenish": 1, "bluish": 1}
+    rec = app.get_image(pics / "green.png")
+    assert (rec.category, rec.ocr_text, rec.width, rec.height) == ("greenish", "green picture", 8, 8)
+    assert rec.category_score > 0.99
+
+    stages = [e.stage for e in events]
+    assert stages[0] is Stage.MODELS
+    analyse = [e for e in events if e.stage is Stage.ANALYSE]
+    assert [e.current for e in analyse] == [0, 1, 2, 3, 4, 5]
+    assert all(e.total == 5 for e in analyse)
+    assert {Path(e.path).name for e in analyse[1:]} == {p.name for p in pics.rglob("*.png")}
+    assert stubs.embedder_loads == 1
+
+
+def test_second_run_is_a_no_op(app, pics, stubs):
+    app.index(opts(pics))
+    before, calls = dump(app.db_path), stubs.ocr.calls
+    report = app.index(opts(pics))
+    assert report.plan.unchanged == 5 and not report.plan.has_changes and report.analysed == 0
+    assert dump(app.db_path) == before and stubs.ocr.calls == calls
+
+
+def test_moved_file_keeps_its_analysis(app, pics, stubs):
+    app.index(opts(pics))
+    old = app.get_image(pics / "blue.png")
+    (pics / "blue.png").rename(pics / "sub" / "moved.png")
+    calls = stubs.ocr.calls
+    report = app.index(opts(pics))
+    assert len(report.plan.moved) == 1 and report.analysed == 0 and stubs.ocr.calls == calls
+    new = app.get_image(pics / "sub" / "moved.png")
+    assert (new.id, new.hash, new.ocr_text, new.category) == (old.id, old.hash, old.ocr_text, old.category)
+    with pytest.raises(NotIndexedError):
+        app.get_image(pics / "blue.png")
+    assert app.stats().total == 5
+
+
+def test_duplicates_copy_the_analysis(app, pics, stubs):
+    # a duplicate of a file that is new in the same run, and later one of an indexed file
+    (pics / "red1-copy.png").write_bytes((pics / "red1.png").read_bytes())
+    report = app.index(opts(pics))
+    assert len(report.plan.analyse) == 5 and len(report.plan.copies_after) == 1
+    assert stubs.ocr.calls == 5
+
+    (pics / "green-copy.png").write_bytes((pics / "green.png").read_bytes())
+    report = app.index(opts(pics))
+    assert len(report.plan.copies) == 1 and report.analysed == 0 and stubs.ocr.calls == 5
+    for copy, original in (("red1-copy.png", "red1.png"), ("green-copy.png", "green.png")):
+        a, b = app.get_image(pics / copy), app.get_image(pics / original)
+        assert (a.hash, a.ocr_text, a.category, a.category_score) == (b.hash, b.ocr_text, b.category, b.category_score)
+        assert a.id != b.id
+    assert app.stats().total == 7
+    assert "green-copy.png" in names(app.search(SearchQuery("green", SearchMode.SEMANTIC, limit=2)))
+
+
+def test_deleted_files_are_pruned_unless_kept(app, pics):
+    app.index(opts(pics))
+    (pics / "green.png").unlink()
+    report = app.index(opts(pics, keep_missing=True))
+    assert [Path(p).name for _, p in report.plan.missing] == ["green.png"]
+    assert app.stats().total == 5
+    app.index(opts(pics))
+    assert app.stats().total == 4
+    assert app.search(SearchQuery("green picture", SearchMode.TEXT)) == []  # gone from the text index too
+
+
+def test_changed_content_is_reanalysed_in_place(app, pics):
+    app.index(opts(pics))
+    old = app.get_image(pics / "blue.png")
+    make_image(pics / "blue.png", "green", (12, 12))
+    report = app.index(opts(pics))
+    assert report.analysed == 1
+    new = app.get_image(pics / "blue.png")
+    assert (new.id, new.category, new.ocr_text, new.width) == (old.id, "greenish", "green picture", 12)
+
+
+def test_unreadable_image_is_recorded_and_retried(app, pics):
+    bad = pics / "broken.png"
+    bad.write_bytes(b"not an image")
+    report = app.index(opts(pics))
+    assert (report.analysed, report.errors) == (6, 1)
+    st = app.stats(with_errors=True)
+    assert st.errors == 1 and st.error_files[0][0] == str(bad)
+    assert app.index(opts(pics)).analysed == 0  # not retried by default
+    make_image(bad, "red", (20, 20))
+    time.sleep(0.01)
+    assert app.index(opts(pics, retry_errors=True)).errors == 0
+    assert app.stats().errors == 0
+
+
+def test_no_ocr_then_force(app, pics, stubs):
+    app.index(opts(pics, no_ocr=True))
+    assert stubs.ocr.calls == 0 and app.stats().with_text == 0
+    report = app.index(opts(pics, force=True))
+    assert report.analysed == 5 and app.stats().with_text == 5
+
+
+def test_index_errors(app, pics, tmp_path):
+    with pytest.raises(PathNotFoundError) as e:
+        app.index(opts(tmp_path / "nope"))
+    assert e.value.path == str(tmp_path / "nope")
+    app.index(opts(pics))
+    with pytest.raises(ModelMismatchError) as e:
+        app.index(opts(pics, model="other/model"), dry_run=True)
+    assert (e.value.stored, e.value.requested) == ("google/siglip2-base-patch16-224", "other/model")
+
+
+# --------------------------------------------------------------------------- #
+# dry runs
+# --------------------------------------------------------------------------- #
+
+def test_index_dry_run_on_a_new_index_creates_nothing(app, pics, stubs):
+    report = app.index(opts(pics), dry_run=True)
+    assert report.dry_run and len(report.plan.analyse) == 5 and report.analysed == 0
+    assert not app.db_path.exists() and not app.db_path.parent.exists()
+    assert stubs.embedder_loads == 0 and stubs.ocr.calls == 0
+
+
+def test_index_dry_run_leaves_an_existing_index_alone(app, pics, stubs):
+    app.index(opts(pics))
+    (pics / "blue.png").rename(pics / "moved.png")
+    (pics / "green.png").unlink()
+    make_image(pics / "new.png", "blue", (30, 30))
+    before, calls = dump(app.db_path), stubs.ocr.calls
+    report = app.index(opts(pics), dry_run=True)
+    plan = report.plan
+    assert (len(plan.moved), len(plan.missing), len(plan.analyse), plan.unchanged) == (1, 1, 1, 3)
+    assert dump(app.db_path) == before and stubs.ocr.calls == calls
+
+
+def test_prune(app, pics, tmp_path):
+    other = tmp_path / "other"
+    make_image(other / "x.png", "blue", (40, 40))
+    app.index(opts(pics, other))
+    (pics / "green.png").unlink()
+    (other / "x.png").unlink()
+    before = dump(app.db_path)
+
+    plan = app.prune(dry_run=True)
+    assert plan.dry_run and sorted(Path(p).name for _, p in plan.missing) == ["green.png", "x.png"]
+    assert dump(app.db_path) == before
+
+    assert [Path(p).name for _, p in app.prune([other]).missing] == ["x.png"]  # only under that folder
+    assert app.stats().total == 5
+    assert [Path(p).name for _, p in app.prune().missing] == ["green.png"]
+    assert app.stats().total == 4 and app.prune().missing == []
+
+
+def test_recategorize_dry_run_then_apply(app, pics):
+    app.index(opts(pics))
+    assert not app.categories_stale()
+    swapped = {"warm": "a red picture", "cold": "a blue picture", "greenish": "a green picture"}
+    before = dump(app.db_path)
+
+    plan = app.recategorize(dry_run=True, categories=swapped)
+    assert plan.dry_run and (plan.total, plan.changed) == (5, 4)
+    assert [(c.old, c.new, c.count) for c in plan.changes] == [("reddish", "warm", 3), ("bluish", "cold", 1)]
+    assert dump(app.db_path) == before
+
+    diff = app.write_categories(swapped)
+    assert app.categories_stale()  # the file changed, the labels have not yet
+    assert set(diff.added) == {"warm", "cold"} and set(diff.removed) == {"reddish", "bluish"}
+    events = []
+    plan = app.recategorize(progress=events.append)
+    assert not plan.dry_run and plan.changed == 4
+    assert {c.name: c.count for c in app.stats().categories} == {"warm": 3, "cold": 1, "greenish": 1}
+    assert not app.categories_stale()
+    assert app.recategorize(dry_run=True).changed == 0
+    assert [e.stage for e in events] == [Stage.MODELS, Stage.RECATEGORIZE, Stage.RECATEGORIZE]
+
+
+def test_recategorize_needs_embeddings_and_honours_cancel(app, pics):
+    with pytest.raises(NoEmbeddingsError):
+        app.recategorize(dry_run=True)
+    app.index(opts(pics))
+    before = dump(app.db_path)
+    token = CancelToken()
+    token.cancel()
+    plan = app.recategorize(categories={"x": "a red picture", "y": "a green picture"}, cancel=token)
+    assert plan.cancelled and plan.changed == 5
+    assert dump(app.db_path) == before
+
+
+def test_write_categories_dry_run_and_init(app, tmp_path):
+    path = app.categories_path
+    original = path.read_text()
+    new = {**CATEGORIES, "bluish": "a very blue picture", "extra": "something else"}
+    del new["reddish"]
+    diff = app.write_categories(new, dry_run=True)
+    assert diff.dry_run and diff.existed and diff.has_changes
+    assert diff.added == {"extra": "something else"}
+    assert diff.removed == {"reddish": "a red picture"}
+    assert diff.changed == {"bluish": ("a blue picture", "a very blue picture")}
+    assert path.read_text() == original
+
+    app.write_categories(new)
+    assert app.categories() == new and json.loads(path.read_text()) == new
+    assert not app.write_categories(new, dry_run=True).has_changes
+
+    with pytest.raises(CategoriesExistError):
+        app.init_categories()
+    path.unlink()
+    assert app.categories() == DEFAULT_CATEGORIES  # no file: the built-in defaults
+    assert not app.init_categories(dry_run=True).existed and not path.exists()
+    app.init_categories()
+    assert json.loads(path.read_text()) == DEFAULT_CATEGORIES
+
+
+@pytest.mark.parametrize("content", ["{broken", "[]", "{}", '{"a": ""}', '{"a": 1}'])
+def test_invalid_categories_file(app, content):
+    app.categories_path.write_text(content)
+    with pytest.raises(CategoriesError) as e:
+        app.categories()
+    assert str(app.categories_path) in str(e.value)
+
+
+def test_invalid_categories_are_not_written(app):
+    original = app.categories_path.read_text()
+    with pytest.raises(CategoriesError):
+        app.write_categories({"a": "  "})
+    with pytest.raises(CategoriesError):
+        app.recategorize(dry_run=True, categories={})  # before anything else is looked at
+    assert app.categories_path.read_text() == original
+
+
+# --------------------------------------------------------------------------- #
+# cancellation
+# --------------------------------------------------------------------------- #
+
+def test_cancelled_index_keeps_committed_batches(app, pics):
+    token = CancelToken()
+
+    def progress(event):
+        if event.stage is Stage.ANALYSE and event.current == 3:  # during the second batch of two
+            token.cancel()
+
+    report = app.index(opts(pics, batch_size=2, jobs=1), progress=progress, cancel=token)
+    assert report.cancelled and report.analysed == 2
+    assert app.stats().total == 2  # the first batch was committed; the interrupted one was not
+    assert app.stats().model  # and the index is usable: it knows its model
+
+    report = app.index(opts(pics, batch_size=2, jobs=1))  # picks up where it stopped
+    assert not report.cancelled and report.plan.unchanged == 2 and report.analysed == 3
+    assert app.stats().total == 5
+
+
+def test_cancel_before_analysis_still_does_the_bookkeeping(app, pics, stubs):
+    app.index(opts(pics))
+    (pics / "blue.png").rename(pics / "moved.png")
+    make_image(pics / "new.png", "blue", (30, 30))
+    token = CancelToken()
+    calls = stubs.ocr.calls
+
+    def progress(event):  # set while the plan is applied, before any image is analysed
+        token.cancel()
+
+    report = app.apply_index(app.plan_index(opts(pics), dry_run=False), opts(pics), progress=progress, cancel=token)
+    assert report.cancelled and report.analysed == 0 and stubs.ocr.calls == calls
+    assert app.get_image(pics / "moved.png")
+    with pytest.raises(NotIndexedError):
+        app.get_image(pics / "new.png")
+
+
+def test_cancel_while_scanning(app, pics):
+    token = CancelToken()
+    token.cancel()
+    report = app.index(opts(pics), cancel=token)
+    assert report.cancelled and report.plan is None and app.stats().total == 0
+
+
+# --------------------------------------------------------------------------- #
+# search
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def indexed(app, pics, stubs):
+    stubs.ocr.texts[(9, 9)] = "Invoice total 42 EUR"     # red2.png
+    stubs.ocr.texts[(8, 8)] = "nothing to see"           # red1, green, blue
+    app.index(opts(pics))
+    return app
+
+
+def test_text_search(indexed, stubs):
+    hits = indexed.search(SearchQuery("invoice", SearchMode.TEXT))
+    assert names(hits) == ["red2.png"]
+    assert hits[0].similarity is None and hits[0].score > 0
+    assert hits[0].snippet_plain == "Invoice total 42 EUR"
+    assert hits[0].snippet != hits[0].snippet_plain  # the match is marked
+    assert names(indexed.search(SearchQuery("voic tota", SearchMode.TEXT))) == ["red2.png"]  # substrings
+    assert indexed.search(SearchQuery("green", SearchMode.TEXT)) == []  # not in any OCR text
+    assert stubs.embedder.text_calls == 1  # only the category prompts while indexing: no model for text search
+
+
+def test_semantic_search(indexed):
+    hits = indexed.search(SearchQuery("something green", SearchMode.SEMANTIC, limit=1))
+    assert names(hits) == ["green.png"]
+    assert hits[0].similarity == pytest.approx(1.0)
+    assert set(names(indexed.search(SearchQuery("red", SearchMode.SEMANTIC, limit=3)))) == {
+        "red1.png", "red2.png", "red3.png"}
+    assert len(indexed.search(SearchQuery("qwerty", SearchMode.SEMANTIC))) == 5  # always a "closest" image
+    assert indexed.search(SearchQuery("qwerty", SearchMode.SEMANTIC, min_sim=0.5)) == []
+    assert names(indexed.search(SearchQuery("red", SearchMode.SEMANTIC, min_sim=0.5, limit=50))).count("green.png") == 0
+
+
+def test_hybrid_search_fuses_both(indexed):
+    # "red picture" is red3's OCR text, and all three red images match by embedding
+    hits = indexed.search(SearchQuery("red picture"))
+    assert names(hits)[0] == "red3.png"  # found by both retrievers
+    assert set(names(hits)[:3]) == {"red1.png", "red2.png", "red3.png"}
+    assert hits[0].score > hits[1].score
+    assert hits[0].similarity == pytest.approx(1.0) and hits[0].snippet_plain == "red picture"
+    assert len(indexed.search(SearchQuery("red picture", limit=2))) == 2
+
+
+def test_category_filter_and_listing(indexed):
+    assert set(indexed.indexed_categories()) == {"reddish", "greenish", "bluish"}
+    listing = indexed.search(SearchQuery(category="reddish"))
+    assert len(listing) == 3 and all(r.category == "reddish" and r.score == 0.0 for r in listing)
+    assert names(indexed.search(SearchQuery("nothing", SearchMode.TEXT, category="greenish"))) == ["green.png"]
+    assert names(indexed.search(SearchQuery("red", SearchMode.SEMANTIC, category="bluish"))) == ["blue.png"]
+    with pytest.raises(UnknownCategoryError) as e:
+        indexed.search(SearchQuery("x", category="memes"))
+    assert e.value.known == ["bluish", "greenish", "reddish"]
+    with pytest.raises(EmptyQueryError):
+        indexed.search(SearchQuery("   "))
+
+
+def test_search_on_an_empty_index(app):
+    for mode in SearchMode:
+        assert app.search(SearchQuery("anything", mode)) == []
+    assert not app.db_path.exists()
+
+
+def test_text_search_limit_above_pool(app, tmp_path):
+    from shotsearch.core.config import SEARCH_POOL
+    con = app.db.writer()
+    n = SEARCH_POOL + 7
+    with con:
+        con.executemany("INSERT INTO files(path, ocr_text) VALUES (?, ?)",
+                        [(str(tmp_path / f"{i:03}.png"), f"hello world {i}") for i in range(n)])
+    assert len(app.search(SearchQuery("hello", SearchMode.TEXT, limit=200))) == n
+    assert len(app.search(SearchQuery("hello", SearchMode.TEXT, limit=5))) == 5
+    assert len(app.search(SearchQuery("he", SearchMode.TEXT, limit=5))) == 5  # too short for trigrams: LIKE
+
+
+# --------------------------------------------------------------------------- #
+# models
+# --------------------------------------------------------------------------- #
+
+def test_model_is_loaded_once_and_stays_loaded(indexed, stubs):
+    for _ in range(3):
+        indexed.search(SearchQuery("red", SearchMode.SEMANTIC))
+    indexed.recategorize(dry_run=True)
+    assert stubs.embedder_loads == 1
+    assert indexed.models.status.state is ModelState.READY
+    assert indexed.models.is_loaded("google/siglip2-base-patch16-224")
+
+
+def test_concurrent_callers_share_one_load():
+    loads, statuses = [], []
+
+    def slow_factory(name, device):
+        loads.append(name)
+        time.sleep(0.05)
+        return object()
+
+    manager = ModelManager(embedder_factory=slow_factory)
+    assert manager.status.state is ModelState.NOT_LOADED
+    unsubscribe = manager.subscribe(statuses.append)
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(manager.embedder("m"))) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert loads == ["m"] and len(got) == 8 and all(g is got[0] for g in got)
+    assert [s.state for s in statuses] == [ModelState.LOADING, ModelState.READY]
+    assert statuses[0].model == "m"
+    unsubscribe()
+    manager.embedder("other")
+    assert len(statuses) == 2  # no longer listening
+
+
+def test_failed_load_is_reported_and_can_be_retried():
+    attempts = []
+
+    def flaky(name, device):
+        attempts.append(name)
+        if len(attempts) == 1:
+            raise RuntimeError("no network")
+        return object()
+
+    manager = ModelManager(embedder_factory=flaky)
+    with pytest.raises(RuntimeError):
+        manager.embedder("m")
+    assert manager.status.state is ModelState.FAILED and "no network" in manager.status.message
+    manager.embedder("m")
+    assert manager.status.state is ModelState.READY
+
+
+def test_ocr_engines_are_reused_per_settings(stubs):
+    built = []
+    manager = ModelManager(ocr_factory=lambda params, threads=None: built.append((params, threads)) or object())
+    a = manager.ocr(None, threads=2)
+    assert manager.ocr(None, threads=2) is a
+    assert manager.ocr({"x": 1}, threads=2) is not a
+    assert len(built) == 2
+
+
+# --------------------------------------------------------------------------- #
+# categories, images
+# --------------------------------------------------------------------------- #
+
+def test_classify_scores_are_softmax_over_categories():
+    img = np.array([[1.0, 0.0], [0.0, 1.0], [0.6, 0.8]], dtype=np.float32)
+    cats = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    (c0, s0), (c1, _), (c2, s2) = classify(img, cats, ["x", "y"], scale=10.0)
+    assert (c0, c1, c2) == ("x", "y", "y")
+    assert s0 == pytest.approx(1 / (1 + np.exp(-10.0)))
+    assert s2 == pytest.approx(1 / (1 + np.exp(-2.0)))  # logits 6 vs 8
+    assert s2 < s0
+
+
+def test_categories_stale(tmp_path):
+    con = connect(tmp_path / "index.db")
+    cats = {"a": "prompt a", "b": "prompt b"}
+    assert not categories_stale(con, cats)  # nothing labelled yet
+    with con:
+        con.execute("INSERT INTO files(path, category) VALUES ('/x.png', 'a')")
+    assert categories_stale(con, cats)  # labelled, but never recorded with what
+    set_meta(con, "categories", categories_fingerprint(cats))
+    assert not categories_stale(con, cats)
+    assert not categories_stale(con, dict(reversed(cats.items())))  # order doesn't matter
+    assert categories_stale(con, {**cats, "b": "another prompt"})
+    con.close()
+
+
+def test_load_image_flattens_transparency_onto_white(tmp_path):
+    im = Image.new("RGBA", (4, 4), (0, 0, 0, 0))  # transparent "black"
+    im.putpixel((0, 0), (0, 0, 0, 255))          # one opaque black pixel (the "text")
+    im.save(tmp_path / "t.png")
+    out = load_image(tmp_path / "t.png")
+    assert out.mode == "RGB"
+    assert out.getpixel((0, 0)) == (0, 0, 0)
+    assert out.getpixel((3, 3)) == (255, 255, 255)
+
+
+def test_load_image_opaque_is_untouched(tmp_path):
+    Image.new("RGB", (2, 2), (10, 20, 30)).save(tmp_path / "o.png")
+    assert load_image(tmp_path / "o.png").getpixel((1, 1)) == (10, 20, 30)
+
+
+def test_load_thumbnail_fits_the_box_and_never_enlarges(tmp_path):
+    Image.new("RGB", (400, 200), (10, 20, 30)).save(tmp_path / "wide.jpg")
+    Image.new("RGBA", (10, 10), (0, 0, 0, 0)).save(tmp_path / "small.png")
+    thumb = load_thumbnail(tmp_path / "wide.jpg", (100, 100))
+    assert thumb.size == (100, 50) and thumb.mode == "RGB"
+    small = load_thumbnail(tmp_path / "small.png", (100, 100))
+    assert small.size == (10, 10) and small.getpixel((0, 0)) == (255, 255, 255)
+
+
+# --------------------------------------------------------------------------- #
+# the core stays free of user-interface concerns
+# --------------------------------------------------------------------------- #
+
+UI_MODULES = {"argparse", "PySide6", "PyQt6", "textual", "rich", "curses", "tkinter", "shotsearch.cli",
+              "shotsearch.gui", "shotsearch.tui"}
+
+
+def test_core_does_not_print_exit_parse_arguments_or_import_a_ui():
+    files = sorted(Path(shotsearch.core.__file__).parent.glob("*.py"))
+    assert len(files) >= 8
+    for file in files:
+        for node in ast.walk(ast.parse(file.read_text())):
+            where = f"{file.name}:{getattr(node, 'lineno', '?')}"
+            if isinstance(node, ast.Import):
+                imported = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                imported = [node.module or ""]
+            else:
+                imported = []
+            for name in imported:
+                assert not any(name == m or name.startswith(m + ".") for m in UI_MODULES), f"{where} imports {name}"
+            if isinstance(node, ast.Call):
+                func = ast.unparse(node.func)
+                assert func not in {"print", "input", "sys.exit", "exit", "quit", "os._exit"}, f"{where} calls {func}"
+            if isinstance(node, ast.Raise) and node.exc is not None:
+                assert "SystemExit" not in ast.unparse(node.exc), f"{where} raises SystemExit"

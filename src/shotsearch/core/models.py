@@ -1,0 +1,208 @@
+"""OCR and embedding models, and the manager that loads each once per process.
+
+The heavy imports (torch, transformers, rapidocr) happen on first use, so text
+search, stats and dry runs stay fast.
+"""
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from typing import Protocol
+
+from shotsearch.core.errors import MissingDependencyError
+from shotsearch.core.types import ModelState, ModelStatus
+
+
+class EmbedderLike(Protocol):
+    """What the core needs from an embedding model. Tests substitute a stub."""
+    name: str
+    scale: float  # logit scale used to turn similarities into category probabilities
+
+    def images(self, images: list): ...   # -> (n, d) float32, L2-normalised
+    def texts(self, texts: list[str]): ...
+
+
+class OCR:
+    def __init__(self, params: dict | None = None, threads: int | None = None):
+        try:
+            from rapidocr import RapidOCR
+        except ImportError as e:
+            raise MissingDependencyError("ocr", "rapidocr is not installed") from e
+        base = {"Global.log_level": "error"}
+        if threads:
+            base["EngineConfig.onnxruntime.intra_op_num_threads"] = threads
+        base.update(params or {})
+        self.engine = RapidOCR(params=base)
+
+    def __call__(self, image) -> tuple[str, float | None]:
+        import numpy as np
+        bgr = np.asarray(image)[:, :, ::-1]  # RapidOCR expects OpenCV BGR arrays
+        res = self.engine(np.ascontiguousarray(bgr))
+        txts = getattr(res, "txts", None) or ()
+        scores = getattr(res, "scores", None) or ()
+        text = "\n".join(t.strip() for t in txts if t and t.strip())
+        conf = float(sum(scores) / len(scores)) if scores else None
+        return text, conf
+
+
+class Embedder:
+    """SigLIP (2) through transformers."""
+
+    def __init__(self, model_name: str, device: str = "auto", *,
+                 on_download: Callable[[str], None] | None = None, download_progress: bool = False):
+        try:
+            import torch
+            from transformers import AutoImageProcessor, AutoModel, AutoTokenizer
+            from transformers.utils import logging as hf_logging
+        except ImportError as e:
+            raise MissingDependencyError("embeddings", "torch and transformers are needed for embeddings") from e
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.torch, self.device, self.name = torch, device, model_name
+        self._hf_logging = hf_logging
+        self._on_download, self._download_progress = on_download, download_progress
+        # The tokenizer is not safe for concurrent use, and the image processor loads lazily;
+        # a search may run on another thread while images are being indexed.
+        self._lock = threading.Lock()
+        hf_logging.set_verbosity_error()  # config warnings on every load
+        self.model = self._pretrained(AutoModel).eval().to(device)
+        self.tok = self._pretrained(AutoTokenizer)
+        self._image_proc_cls, self._image_proc = AutoImageProcessor, None  # only indexing needs it
+        self.scale = self.model.logit_scale.detach().exp().item()
+
+    def _pretrained(self, cls):
+        """Load from the local HF cache, skipping the hub round-trip (~1 s); download only if needed."""
+        self._hf_logging.disable_progress_bar()  # "Loading weights" bar on every run
+        try:
+            return cls.from_pretrained(self.name, local_files_only=True)
+        except Exception:  # noqa: BLE001 - not cached (or incomplete): the normal path downloads or reports
+            if self._on_download:
+                self._on_download(self.name)
+            if self._download_progress:
+                self._hf_logging.enable_progress_bar()
+            return cls.from_pretrained(self.name)
+
+    def _norm(self, out):
+        t = out if isinstance(out, self.torch.Tensor) else getattr(out, "pooler_output", out[0])
+        t = t / t.norm(dim=-1, keepdim=True)
+        return t.float().cpu().numpy()
+
+    def images(self, images):
+        with self._lock:
+            if self._image_proc is None:
+                self._image_proc = self._pretrained(self._image_proc_cls)
+        with self.torch.inference_mode():
+            inputs = self._image_proc(images=images, return_tensors="pt").to(self.device)
+            return self._norm(self.model.get_image_features(**inputs))
+
+    def texts(self, texts):
+        # SigLIP was trained on lowercased text and the SigLIP 2 tokenizer doesn't lowercase:
+        # "A Seal" and "a seal" otherwise embed quite differently.
+        texts = [t.lower() for t in texts]
+        with self.torch.inference_mode():
+            with self._lock:
+                inputs = self.tok(texts, padding="max_length", max_length=64,
+                                  truncation=True, return_tensors="pt").to(self.device)
+            return self._norm(self.model.get_text_features(**inputs))
+
+
+def classify(img_emb, cat_emb, cat_names, scale):
+    """Zero-shot: closest category prompt; score is the softmax probability over all categories.
+
+    (SigLIP's own per-pair sigmoid stays near zero for short prompts, so it says
+    little about how clear the choice was.)
+    """
+    import numpy as np
+    logits = img_emb @ cat_emb.T * scale
+    probs = np.exp(logits - logits.max(axis=1, keepdims=True))
+    probs /= probs.sum(axis=1, keepdims=True)
+    idx = probs.argmax(axis=1)
+    return [(cat_names[i], float(probs[n, i])) for n, i in enumerate(idx)]
+
+
+StatusListener = Callable[[ModelStatus], None]
+
+
+class ModelManager:
+    """Loads OCR and the embedding model lazily, once, and keeps them for the life of the process.
+
+    Safe to call from several threads: a load happens under a lock, so concurrent
+    callers wait for and share the same instance. `status` describes the embedding
+    model (the slow one); listeners are called on whichever thread changed it.
+    """
+
+    def __init__(self, device: str = "auto", *, download_progress: bool = False,
+                 embedder_factory: Callable[..., EmbedderLike] | None = None,
+                 ocr_factory: Callable[..., Callable] | None = None):
+        self.device = device
+        self._download_progress = download_progress
+        self._embedder_factory = embedder_factory
+        self._ocr_factory = ocr_factory or OCR
+        self._load_lock = threading.Lock()
+        self._embedders: dict[str, EmbedderLike] = {}
+        self._ocrs: dict[str, Callable] = {}
+        self._state_lock = threading.Lock()
+        self._status = ModelStatus()
+        self._listeners: list[StatusListener] = []
+
+    # -- state ---------------------------------------------------------------- #
+
+    @property
+    def status(self) -> ModelStatus:
+        with self._state_lock:
+            return self._status
+
+    def subscribe(self, listener: StatusListener) -> Callable[[], None]:
+        """Call `listener(status)` on every change. Returns a function that unsubscribes."""
+        with self._state_lock:
+            self._listeners.append(listener)
+
+        def unsubscribe():
+            with self._state_lock:
+                if listener in self._listeners:
+                    self._listeners.remove(listener)
+        return unsubscribe
+
+    def _set_status(self, status: ModelStatus):
+        with self._state_lock:
+            self._status = status
+            listeners = list(self._listeners)
+        for listener in listeners:
+            listener(status)
+
+    # -- models --------------------------------------------------------------- #
+
+    def embedder(self, model_name: str) -> EmbedderLike:
+        with self._load_lock:
+            emb = self._embedders.get(model_name)
+            if emb is not None:
+                return emb
+            self._set_status(ModelStatus(ModelState.LOADING, model_name, f"loading {model_name}"))
+
+            def on_download(name: str):
+                self._set_status(ModelStatus(ModelState.LOADING, name, f"downloading {name}", downloading=True))
+            try:
+                if self._embedder_factory:
+                    emb = self._embedder_factory(model_name, self.device)
+                else:
+                    emb = Embedder(model_name, self.device, on_download=on_download,
+                                   download_progress=self._download_progress)
+            except BaseException as e:
+                self._set_status(ModelStatus(ModelState.FAILED, model_name, f"{type(e).__name__}: {e}"))
+                raise
+            self._embedders[model_name] = emb
+            self._set_status(ModelStatus(ModelState.READY, model_name))
+            return emb
+
+    def ocr(self, params: dict | None = None, threads: int | None = None) -> Callable:
+        """An OCR engine for these settings; engines are kept per distinct settings."""
+        key = repr((sorted((params or {}).items()), threads))
+        with self._load_lock:
+            engine = self._ocrs.get(key)
+            if engine is None:
+                engine = self._ocrs[key] = self._ocr_factory(params, threads=threads)
+            return engine
+
+    def is_loaded(self, model_name: str) -> bool:
+        with self._load_lock:
+            return model_name in self._embedders

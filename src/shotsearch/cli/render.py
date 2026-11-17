@@ -1,0 +1,84 @@
+"""Terminal output for the CLI: colours, the progress line, the index plan."""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+from shotsearch.core import PROG, IndexPlan
+
+
+def die(msg: str, code: int = 1):
+    print(f"{PROG}: error: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def warn(msg: str):
+    print(f"{PROG}: warning: {msg}", file=sys.stderr)
+
+
+def tilde(p: str) -> str:
+    home = str(Path.home())
+    return "~" + p[len(home):] if p == home or p.startswith(home + os.sep) else p
+
+
+class Style:
+    def __init__(self, enabled: bool):
+        on = enabled and not os.environ.get("NO_COLOR")
+        self.b = "\033[1m" if on else ""
+        self.d = "\033[2m" if on else ""
+        self.c = "\033[36m" if on else ""
+        self.y = "\033[33m" if on else ""
+        self.m = "\033[35m" if on else ""
+        self.hl = "\033[1;33m" if on else "["
+        self.hl_end = "\033[0m" if on else "]"
+        self.r = "\033[0m" if on else ""
+
+
+class Progress:
+    def __init__(self, total: int, label: str):
+        self.total, self.label, self.n = total, label, 0
+        self.tty = sys.stderr.isatty()
+        self.start = time.monotonic()
+
+    def step(self, what: str = ""):
+        self.n += 1
+        if self.tty:
+            rate = self.n / max(time.monotonic() - self.start, 1e-6)
+            line = f"\r{self.label} {self.n}/{self.total} ({rate:.1f}/s) {tilde(what)}"
+            cols = shutil.get_terminal_size((100, 20)).columns
+            print(line[: cols - 1].ljust(cols - 1), end="", file=sys.stderr, flush=True)
+        elif self.n % 100 == 0 or self.n == self.total:
+            print(f"{self.label} {self.n}/{self.total}", file=sys.stderr)
+
+    def done(self):
+        if self.tty and self.n:
+            print(file=sys.stderr)
+
+
+def print_plan(plan: IndexPlan, dry_run: bool, keep_missing: bool, verbose: bool):
+    s = Style(sys.stdout.isatty())
+    prefix = f"{s.y}[dry-run]{s.r} " if dry_run else ""
+    remove = "kept (--keep-missing)" if keep_missing else "removed from index"
+    lines = [
+        f"{len(plan.analyse):6} to analyse (new or changed)",
+        f"{len(plan.moved):6} moved/renamed (analysis reused)",
+        f"{plan.duplicates:6} duplicates (analysis copied)",
+        f"{len(plan.touched):6} touched (same content, new mtime)",
+        f"{len(plan.missing):6} missing from disk ({remove})",
+        f"{plan.unchanged:6} unchanged",
+    ]
+    print(prefix + "index plan:")
+    for line in lines:
+        print("  " + line)
+    if dry_run and verbose:
+        for it in plan.analyse:
+            print(f"  analyse  {tilde(str(it.path))}")
+        for _, old, it in plan.moved:
+            print(f"  move     {tilde(old)} -> {tilde(str(it.path))}")
+        for _, it in plan.copies + plan.copies_after:
+            print(f"  copy     {tilde(str(it.path))}")
+        for _, path in plan.missing:
+            print(f"  missing  {tilde(path)}")

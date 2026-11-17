@@ -1,0 +1,221 @@
+"""Planning and the database layer: what an index run would do, with no models involved."""
+import os
+import threading
+import time
+
+import pytest
+
+from shotsearch.core import IMAGE_EXTS, CancelToken, OperationCancelled, ProgressEvent, Stage, indexer
+from shotsearch.core import db as coredb
+from shotsearch.core.config import BUSY_TIMEOUT_MS, default_db
+
+EXTS = IMAGE_EXTS
+
+
+@pytest.fixture
+def con(tmp_path):
+    con = coredb.connect(tmp_path / "index.db")
+    yield con
+    con.close()
+
+
+def write(path, content: bytes = b"x"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+def add_row(con, path, *, ocr_text="", category="screenshot", error=None):
+    """Insert an index row matching the file on disk, as a finished index run would."""
+    st = path.stat()
+    with con:
+        con.execute(coredb.UPSERT, {
+            "path": str(path), "size": st.st_size, "mtime": st.st_mtime, "hash": indexer.sha256_file(path),
+            "width": 1, "height": 1, "ocr_text": ocr_text, "ocr_conf": None, "category": category,
+            "category_score": 0.9, "embedding": None, "error": error, "indexed_at": time.time()})
+
+
+def plan_for(con, *roots, **kw):
+    return indexer.make_plan(con, list(roots), EXTS, kw.pop("retry_errors", False), **kw)
+
+
+# --------------------------------------------------------------------------- #
+# paths and connections
+# --------------------------------------------------------------------------- #
+
+def test_default_db_matches_readme(monkeypatch, tmp_path):
+    monkeypatch.delenv("SHOTSEARCH_DB", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    assert default_db() == tmp_path / "shotsearch" / "index.db"
+
+
+def test_readonly_connect_with_uri_characters_in_path(tmp_path):
+    db = tmp_path / "a#b?c%20d" / "index.db"
+    coredb.connect(db).close()
+    con = coredb.connect(db, readonly=True)
+    assert con.execute("SELECT count(*) FROM files").fetchone()[0] == 0
+    con.close()
+    assert not (tmp_path / "a").exists()  # the '#' used to truncate the path and create this
+
+
+def test_every_connection_has_busy_timeout_and_wal(tmp_path):
+    database = coredb.Database(tmp_path / "index.db")
+    placeholder = database.reader()  # no file yet: an in-memory stand-in
+    assert placeholder.execute("PRAGMA busy_timeout").fetchone()[0] == BUSY_TIMEOUT_MS
+    writer = database.writer()
+    reader = database.reader()
+    assert reader is not placeholder  # switched to the real file once it existed
+    for c in (writer, reader):
+        assert c.execute("PRAGMA busy_timeout").fetchone()[0] == BUSY_TIMEOUT_MS
+    assert writer.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    database.close_all()
+
+
+def test_reader_of_missing_index_is_empty_and_creates_nothing(tmp_path):
+    database = coredb.Database(tmp_path / "nowhere" / "index.db")
+    assert database.reader().execute("SELECT count(*) FROM files").fetchone()[0] == 0
+    assert not (tmp_path / "nowhere").exists()
+    database.close_all()
+
+
+def test_reader_cannot_write(tmp_path):
+    database = coredb.Database(tmp_path / "index.db")
+    database.writer()
+    with pytest.raises(coredb.sqlite3.OperationalError):
+        database.reader().execute("INSERT INTO meta VALUES ('k', 'v')")
+    database.close_all()
+
+
+def test_one_connection_per_thread(tmp_path):
+    database = coredb.Database(tmp_path / "index.db")
+    main_writer, main_reader = database.writer(), database.reader()
+    assert database.reader() is main_reader and database.writer() is main_writer
+    assert main_reader is not main_writer
+    seen = {}
+
+    def work():
+        seen["reader"], seen["again"] = database.reader(), database.reader()
+        database.close()  # a thread can close its own connections
+
+    t = threading.Thread(target=work)
+    t.start()
+    t.join()
+    assert seen["reader"] is seen["again"]
+    assert seen["reader"] is not main_reader
+    assert database.reader() is main_reader  # the other thread's close() left ours alone
+    database.close_all()
+
+
+def test_reads_work_while_another_thread_holds_a_write_transaction(tmp_path, con):
+    add_row(con, write(tmp_path / "a.png"), ocr_text="hello")
+    database = coredb.Database(tmp_path / "index.db")
+    con.execute("BEGIN IMMEDIATE")
+    con.execute("UPDATE files SET ocr_text = 'changed'")
+    seen = []
+    t = threading.Thread(target=lambda: seen.append(
+        database.reader().execute("SELECT ocr_text FROM files").fetchone()[0]))
+    t.start()
+    t.join(timeout=3)
+    con.execute("ROLLBACK")
+    assert seen == ["hello"]  # did not block, and saw the last committed state
+    database.close_all()
+
+
+# --------------------------------------------------------------------------- #
+# planning
+# --------------------------------------------------------------------------- #
+
+def test_iter_images_yields_each_file_once_for_overlapping_roots(tmp_path):
+    a = write(tmp_path / "a.png")
+    b = write(tmp_path / "sub" / "b.png")
+    write(tmp_path / "notes.txt")
+    write(tmp_path / ".hidden" / "c.png")
+    found = list(indexer.iter_images([tmp_path, tmp_path / "sub", tmp_path, b], EXTS))
+    assert found == [a, b]
+
+
+def test_plan_overlapping_roots_does_not_duplicate(con, tmp_path):
+    write(tmp_path / "a.png", b"a")
+    write(tmp_path / "sub" / "b.png", b"b")
+    plan = plan_for(con, tmp_path, tmp_path / "sub")
+    assert len(plan.analyse) == 2
+    assert not plan.copies and not plan.copies_after
+
+
+def test_plan_new_and_duplicate_content(con, tmp_path):
+    write(tmp_path / "a.png", b"same")
+    write(tmp_path / "b.png", b"same")
+    write(tmp_path / "c.png", b"other")
+    plan = plan_for(con, tmp_path)
+    assert [it.path.name for it in plan.analyse] == ["a.png", "c.png"]
+    assert [(src, it.path.name) for src, it in plan.copies_after] == [(str(tmp_path / "a.png"), "b.png")]
+    assert plan.duplicates == 1 and plan.has_changes
+
+
+def test_plan_unchanged_touched_changed(con, tmp_path):
+    same, touched, changed = (write(tmp_path / n, n.encode()) for n in ("same.png", "touched.png", "changed.png"))
+    for p in (same, touched, changed):
+        add_row(con, p)
+    os.utime(touched, (1, 1))
+    changed.write_bytes(b"new content")
+    plan = plan_for(con, tmp_path)
+    assert plan.unchanged == 1
+    assert len(plan.touched) == 1
+    assert [it.path for it in plan.analyse] == [changed]
+
+
+def test_plan_moved_copied_missing(con, tmp_path):
+    old, kept, gone = (write(tmp_path / n, n.encode()) for n in ("old.png", "kept.png", "gone.png"))
+    for p in (old, kept, gone):
+        add_row(con, p)
+    old.rename(tmp_path / "renamed.png")
+    write(tmp_path / "kept-copy.png", b"kept.png")
+    gone.unlink()
+    plan = plan_for(con, tmp_path)
+    assert [(o, it.path.name) for _, o, it in plan.moved] == [(str(old), "renamed.png")]
+    assert [it.path.name for _, it in plan.copies] == ["kept-copy.png"]
+    assert [p for _, p in plan.missing] == [str(gone)]
+    assert not plan.analyse
+
+
+def test_plan_missing_only_under_given_roots(con, tmp_path):
+    a = write(tmp_path / "one" / "a.png", b"a")
+    b = write(tmp_path / "two" / "b.png", b"b")
+    add_row(con, a)
+    add_row(con, b)
+    a.unlink()
+    b.unlink()
+    assert [p for _, p in plan_for(con, tmp_path / "one").missing] == [str(a)]
+
+
+def test_plan_retry_errors_and_force(con, tmp_path):
+    ok, bad = write(tmp_path / "ok.png", b"ok"), write(tmp_path / "bad.png", b"bad")
+    add_row(con, ok)
+    add_row(con, bad, error="boom")
+    assert plan_for(con, tmp_path).unchanged == 2
+    assert not plan_for(con, tmp_path).has_changes
+    assert [it.path for it in plan_for(con, tmp_path, retry_errors=True).analyse] == [bad]
+    forced = plan_for(con, tmp_path, force=True)
+    assert sorted(it.path for it in forced.analyse) == [bad, ok]
+    assert all(it.row_id is not None for it in forced.analyse)
+
+
+def test_plan_force_does_not_reuse_stored_analysis(con, tmp_path):
+    add_row(con, write(tmp_path / "a.png", b"same"))
+    write(tmp_path / "b.png", b"same")
+    forced = plan_for(con, tmp_path, force=True)
+    assert len(forced.analyse) == 2 and not forced.copies
+
+
+def test_plan_reports_scan_progress_and_can_be_cancelled(con, tmp_path):
+    for i in range(indexer.SCAN_REPORT_EVERY * 2):
+        write(tmp_path / f"{i:03}.png", str(i).encode())
+    events: list[ProgressEvent] = []
+    plan_for(con, tmp_path, progress=events.append)
+    assert [e.current for e in events] == [indexer.SCAN_REPORT_EVERY, indexer.SCAN_REPORT_EVERY * 2]
+    assert all(e.stage is Stage.SCAN for e in events)
+
+    token = CancelToken()
+    token.cancel()
+    with pytest.raises(OperationCancelled):
+        plan_for(con, tmp_path, cancel=token)

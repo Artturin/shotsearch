@@ -1,0 +1,137 @@
+"""Shared fixtures: a stub embedder and OCR, so no test needs a network or a model download."""
+import os
+import threading
+
+# Before anything imports Qt: GUI tests must never open windows on the real display.
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from shotsearch.core import ModelManager, ShotSearch
+
+COLOURS = {"red": (255, 0, 0), "green": (0, 255, 0), "blue": (0, 0, 255)}
+DIM = 8
+
+
+class StubEmbedder:
+    """Deterministic fake vectors: axis 0/1/2 is how red/green/blue an image is, and a text
+    lands on the axis of each colour word it contains. Other text hashes onto the spare axes."""
+    scale = 10.0
+
+    def __init__(self, name="stub/model", device="cpu"):
+        self.name, self.device = name, device
+        self.text_calls = 0
+        self.image_calls = 0
+
+    @staticmethod
+    def _unit(v):
+        v = np.asarray(v, dtype=np.float32)
+        n = np.linalg.norm(v)
+        return v / n if n else v
+
+    def texts(self, texts):
+        self.text_calls += 1
+        out = []
+        for t in texts:
+            v = np.zeros(DIM, dtype=np.float32)
+            words = t.lower().split()
+            for i, colour in enumerate(COLOURS):
+                if colour in words:
+                    v[i] = 1.0
+            if not v.any():
+                v[3 + sum(map(ord, t)) % (DIM - 3)] = 1.0
+            out.append(self._unit(v))
+        return np.stack(out)
+
+    def images(self, images):
+        self.image_calls += 1
+        out = []
+        for im in images:
+            r, g, b = (float(c) for c in np.asarray(im.convert("RGB")).reshape(-1, 3).mean(axis=0))
+            v = np.zeros(DIM, dtype=np.float32)
+            v[:3] = (r, g, b)
+            if not v.any():
+                v[3] = 1.0
+            out.append(self._unit(v))
+        return np.stack(out)
+
+
+class StubOCR:
+    """'Reads' the text registered for an image's size, else describes its colour."""
+
+    def __init__(self, params=None, threads=None):
+        self.params, self.threads = params, threads
+        self.texts: dict[tuple[int, int], str] = {}
+        self.calls = 0
+        self._lock = threading.Lock()
+
+    def __call__(self, image):
+        with self._lock:
+            self.calls += 1
+        if image.size in self.texts:
+            return self.texts[image.size], 0.9
+        r, g, b = image.getpixel((0, 0))
+        name = next((n for n, rgb in COLOURS.items() if rgb == (r, g, b)), "plain")
+        return f"{name} picture", 0.9
+
+
+class Stubs:
+    """The stub models a test's ModelManager hands out, plus how often each was built."""
+
+    def __init__(self):
+        self.embedder_loads = 0
+        self.embedder: StubEmbedder | None = None
+        self.ocr = StubOCR()
+
+    def make_embedder(self, name, device):
+        self.embedder_loads += 1
+        self.embedder = StubEmbedder(name, device)
+        return self.embedder
+
+    def make_ocr(self, params=None, threads=None):
+        self.ocr.params, self.ocr.threads = params, threads
+        return self.ocr
+
+    def manager(self) -> ModelManager:
+        return ModelManager(device="cpu", embedder_factory=self.make_embedder, ocr_factory=self.make_ocr)
+
+
+def make_image(path, colour="red", size=(8, 8)):
+    """A solid-colour PNG. Different sizes give different file contents (and hashes)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, COLOURS.get(colour, colour)).save(path)
+    return path
+
+
+CATEGORIES = {"reddish": "a red picture", "greenish": "a green picture", "bluish": "a blue picture"}
+
+
+@pytest.fixture
+def stubs():
+    return Stubs()
+
+
+@pytest.fixture
+def app(tmp_path, stubs):
+    """A ShotSearch on an empty index in tmp_path, with stub models and its own categories.json."""
+    cats = tmp_path / "config" / "categories.json"
+    cats.parent.mkdir()
+    import json
+    cats.write_text(json.dumps(CATEGORIES))
+    app = ShotSearch(tmp_path / "db" / "index.db", models=stubs.manager(), categories_path=cats)
+    yield app
+    app.close()
+
+
+@pytest.fixture
+def pics(tmp_path):
+    """Three reds of different sizes, one green, one blue."""
+    d = tmp_path / "pics"
+    make_image(d / "red1.png", "red", (8, 8))
+    make_image(d / "red2.png", "red", (9, 9))
+    make_image(d / "sub" / "red3.png", "red", (10, 10))
+    make_image(d / "green.png", "green", (8, 8))
+    make_image(d / "blue.png", "blue", (8, 8))
+    return d

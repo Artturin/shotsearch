@@ -1,0 +1,357 @@
+"""shotsearch: OCR + semantic search and categorisation for screenshots and memes.
+
+The command-line frontend: parses arguments, calls shotsearch.core, prints what
+comes back. Pipeline per image (see shotsearch.core):
+  1. RapidOCR (PP-OCR ONNX models, bundled) -> text, stored in an SQLite FTS5
+     trigram index so partial words match.
+  2. SigLIP 2 image embedding -> stored as float32 blobs; used for searching by
+     description ("cat on keyboard") and for zero-shot categories.
+  3. Category = the closest prompt from a user-editable category list.
+
+Search fuses full-text and embedding results with reciprocal rank fusion.
+Files are tracked by size+mtime and sha256, so moved or duplicated files are
+not re-analysed.
+"""
+from __future__ import annotations
+
+import argparse
+import functools
+import json
+import os
+import sys
+from pathlib import Path
+
+from shotsearch.cli.picker import fzf_available, pick
+from shotsearch.cli.render import Progress, Style, die, print_plan, tilde, warn
+from shotsearch.core import (
+    DEFAULT_MODEL,
+    HL_END,
+    HL_START,
+    PROG,
+    EmptyQueryError,
+    IndexOptions,
+    MissingDependencyError,
+    ModelManager,
+    ModelMismatchError,
+    ModelStatus,
+    NoEmbeddingsError,
+    ProgressEvent,
+    SearchMode,
+    SearchQuery,
+    SearchResult,
+    ShotSearch,
+    ShotsearchError,
+    Stage,
+    default_db,
+    default_jobs,
+)
+
+
+def error_message(e: ShotsearchError) -> str:
+    """Core errors in the CLI's words (flags and subcommands the core knows nothing about)."""
+    if isinstance(e, ModelMismatchError):
+        return (f"index was built with {e.stored}; mixing embedding models breaks search. "
+                f"Use --model {e.stored}, or start a new index with --db.")
+    if isinstance(e, EmptyQueryError):
+        return "give a query, a --category, or both"
+    if isinstance(e, NoEmbeddingsError):
+        return "index has no embeddings yet; run `index` first"
+    if isinstance(e, MissingDependencyError):
+        if e.component == "ocr":
+            return "rapidocr is not installed (pip install rapidocr onnxruntime)"
+        return "torch and transformers are needed for embeddings (or use `search -t`)"
+    return str(e)
+
+
+def on_model_status(status: ModelStatus):
+    if status.downloading:
+        print(f"{PROG}: fetching {status.model} from Hugging Face", file=sys.stderr)
+
+
+def open_app(args) -> ShotSearch:
+    models = ModelManager(device=getattr(args, "device", "auto"), download_progress=True)
+    models.subscribe(on_model_status)
+    return ShotSearch(args.db, models=models)
+
+
+def warn_if_categories_stale(app: ShotSearch):
+    if app.categories_stale():
+        warn(f"categories have changed since images were labelled; run `{PROG} recategorize`")
+
+
+# --------------------------------------------------------------------------- #
+# commands
+# --------------------------------------------------------------------------- #
+
+class AnalyseProgress:
+    """Turns the core's progress events into the terminal progress line."""
+
+    def __init__(self):
+        self.progress: Progress | None = None
+
+    def __call__(self, event: ProgressEvent):
+        if event.stage is not Stage.ANALYSE:
+            return
+        if self.progress is None:
+            self.progress = Progress(event.total, "analysing")
+        if event.current:
+            self.progress.step(event.path)
+
+    def done(self):
+        if self.progress:
+            self.progress.done()
+
+
+def cmd_index(app: ShotSearch, args):
+    opts = IndexOptions(paths=args.paths, keep_missing=args.keep_missing, retry_errors=args.retry_errors,
+                        force=args.force, no_ocr=args.no_ocr, ocr_params=args.ocr_params, model=args.model,
+                        batch_size=args.batch_size, jobs=args.jobs)
+    plan = app.plan_index(opts, dry_run=args.dry_run)
+    warn_if_categories_stale(app)
+    for message in plan.warnings:
+        warn(message)
+    print_plan(plan, args.dry_run, args.keep_missing, args.verbose)
+    if args.dry_run:
+        if plan.analyse:
+            print(f"  would load OCR + {plan.model} and analyse {len(plan.analyse)} image(s)")
+        return 0
+    progress = AnalyseProgress()
+    report = app.apply_index(plan, opts, progress=progress)
+    progress.done()
+    if report.errors:
+        warn(f"{report.errors} image(s) failed; see `{PROG} stats --errors`, retry with --retry-errors")
+    return 0
+
+
+def cmd_prune(app: ShotSearch, args):
+    plan = app.prune(args.paths or None, dry_run=args.dry_run)
+    prefix = "[dry-run] " if args.dry_run else ""
+    what = "would be removed" if args.dry_run else "removed from index"
+    print(f"{prefix}{len(plan.missing)} index entries point to missing files ({what})")
+    if args.dry_run or args.verbose:
+        for _, path in plan.missing:
+            print(f"  missing  {tilde(path)}")
+    return 0
+
+
+def run_search(app: ShotSearch, args) -> list[SearchResult]:
+    mode = SearchMode.TEXT if args.text else SearchMode.SEMANTIC if args.semantic else SearchMode.HYBRID
+    return app.search(SearchQuery(text=" ".join(args.query), mode=mode, category=args.category,
+                                  limit=args.limit, min_sim=args.min_sim))
+
+
+def cmd_search(app: ShotSearch, args):
+    results = run_search(app, args)
+    if args.json:
+        print(json.dumps([{"path": r.path, "category": r.category, "category_score": r.category_score,
+                           "score": r.score, "similarity": r.similarity, "snippet": r.snippet_plain}
+                          for r in results], ensure_ascii=False, indent=2))
+    elif args.paths:
+        for r in results:
+            print(r.path)
+    else:
+        s = Style(sys.stdout.isatty())
+        if not results:
+            print(f"{s.d}no matches{s.r}", file=sys.stderr)
+        for i, r in enumerate(results, 1):
+            cat = f"{r.category or '?'} {r.category_score or 0:.2f}"
+            print(f"{s.d}{i:3}.{s.r} {s.y}{cat:<16}{s.r} {s.b}{tilde(r.path)}{s.r}")
+            snip = " ".join(r.snippet.split())
+            if snip:
+                snip = snip.replace(HL_START, s.hl).replace(HL_END, s.hl_end)
+                print(f"     {s.d}{snip}{s.r}")
+    return 0 if results else 1
+
+
+def cmd_pick(app: ShotSearch, args):
+    if not fzf_available():
+        die("fzf is not installed")
+    results = run_search(app, args)
+    if not results:
+        print("no matches", file=sys.stderr)
+        return 1
+    app.close()  # fzf may stay open for a long time: don't hold the index meanwhile
+    return pick(results, args.db)
+
+
+def cmd_show(app: ShotSearch, args):
+    r = app.get_image(args.path)
+    s = Style(sys.stdout.isatty())
+    print(f"{s.b}{tilde(r.path)}{s.r}")
+    print(f"  category  {r.category} ({(r.category_score or 0):.2f})")
+    print(f"  size      {r.width}x{r.height}, {r.size} bytes")
+    if r.ocr_conf is not None:
+        print(f"  ocr conf  {r.ocr_conf:.2f}")
+    if r.error:
+        print(f"  error     {r.error}")
+    if r.description:
+        print(f"\n{s.b}Description{s.r}\n{r.description}")
+    print(f"\n{s.b}Text{s.r}\n{r.ocr_text or s.d + '(none)' + s.r}")
+    return 0
+
+
+def cmd_stats(app: ShotSearch, args):
+    st = app.stats(with_errors=args.errors)
+    print(f"index      {args.db}")
+    print(f"model      {st.model or '-'}")
+    print(f"images     {st.total} ({st.with_text} with text, {st.errors} errors)")
+    print("categories:")
+    for c in st.categories:
+        print(f"  {c.name or '-':<16} {c.count:6}   avg score {c.avg_score or 0:.2f}")
+    for path, error in st.error_files:
+        print(f"  {tilde(path)}: {error}")
+    warn_if_categories_stale(app)
+    return 0
+
+
+def cmd_recategorize(app: ShotSearch, args):
+    plan = app.recategorize(dry_run=args.dry_run)
+    if not plan.total:
+        return 0
+    prefix = "[dry-run] " if args.dry_run else ""
+    print(f"{prefix}{plan.changed} of {plan.total} image(s) change category")
+    for c in plan.changes:
+        print(f"  {c.old or '-':>14} -> {c.new:<14} {c.count}")
+    return 0
+
+
+def cmd_categories(app: ShotSearch, args):
+    p = app.categories_path
+    if args.init:
+        app.init_categories(dry_run=args.dry_run)
+        if args.dry_run:
+            print(f"[dry-run] would write default categories to {p}")
+        else:
+            print(f"wrote {p}; edit it, then run `{PROG} recategorize`")
+        return 0
+    src = str(p) if p.exists() else "built-in defaults"
+    print(f"categories ({src}):")
+    for name, prompt in app.categories().items():
+        print(f"  {name:<14} {prompt}")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+
+def positive_int(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}")
+    return n
+
+
+def json_object(value: str) -> dict:
+    try:
+        data = json.loads(value)
+    except json.JSONDecodeError as e:
+        raise argparse.ArgumentTypeError(f"invalid JSON: {e}") from None
+    if not isinstance(data, dict):
+        raise argparse.ArgumentTypeError("expected a JSON object")
+    return data
+
+
+def build_parser():
+    from shotsearch import __version__
+    ap = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n\n")[0])
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    ap.add_argument("--db", type=Path, default=default_db(),
+                    help="index database (default: %(default)s; env SHOTSEARCH_DB)")
+    # --db is also accepted after the subcommand; SUPPRESS keeps an absent one
+    # from overwriting the value parsed before it.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--db", type=Path, default=argparse.SUPPRESS,
+                        help="index database (may also be given before the command)")
+    sub = ap.add_subparsers(dest="cmd", required=True, parser_class=functools.partial(
+        argparse.ArgumentParser, parents=[common]))
+
+    p = sub.add_parser("index", help="add/update images (also handles moves, duplicates, deletions)")
+    p.add_argument("paths", nargs="+", help="directories or image files")
+    p.add_argument("-n", "--dry-run", action="store_true", help="show what would change; write nothing")
+    p.add_argument("-v", "--verbose", action="store_true", help="with --dry-run, list every file")
+    p.add_argument("--keep-missing", action="store_true", help="don't drop index entries for deleted files")
+    p.add_argument("--retry-errors", action="store_true", help="re-analyse images that failed before")
+    p.add_argument("--force", action="store_true",
+                   help="re-analyse every image under the paths (e.g. after indexing with --no-ocr)")
+    p.add_argument("--no-ocr", action="store_true", help="skip OCR (embeddings/categories only)")
+    p.add_argument("--ocr-params", metavar="JSON", type=json_object,
+                   help='extra RapidOCR params, e.g. \'{"Global.max_side_len": 4000}\'')
+    p.add_argument("--model", default=None, help=f"embedding model (default: {DEFAULT_MODEL})")
+    p.add_argument("--device", default="auto", help="torch device: auto, cpu, cuda (default: auto)")
+    p.add_argument("--batch-size", type=positive_int, default=16, help="images per embedding batch")
+    p.add_argument("-j", "--jobs", type=positive_int, default=default_jobs(),
+                   help="images loaded and OCR'd in parallel (default: %(default)s)")
+    p.set_defaults(func=cmd_index)
+
+    for name, func, hlp in (("search", cmd_search, "search by text in the image and/or description"),
+                            ("pick", cmd_pick, "search, then choose results in fzf with previews")):
+        p = sub.add_parser(name, help=hlp)
+        p.add_argument("query", nargs="*")
+        mode = p.add_mutually_exclusive_group()
+        mode.add_argument("-t", "--text", action="store_true", help="OCR text only (fast, no model load)")
+        mode.add_argument("-s", "--semantic", action="store_true", help="description/embedding only")
+        p.add_argument("-c", "--category", help="only this category")
+        p.add_argument("-k", "--limit", type=positive_int, default=20)
+        p.add_argument("--min-sim", type=float, metavar="X",
+                       help="drop embedding matches with cosine similarity below X "
+                            "(see \"similarity\" in --json output to pick a value)")
+        p.add_argument("--device", default="auto")
+        if name == "search":
+            out = p.add_mutually_exclusive_group()
+            out.add_argument("--paths", action="store_true", help="print paths only")
+            out.add_argument("--json", action="store_true")
+        p.set_defaults(func=func)
+
+    p = sub.add_parser("show", help="show what is stored for an image")
+    p.add_argument("path")
+    p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser("stats", help="index summary")
+    p.add_argument("--errors", action="store_true", help="list images that failed")
+    p.set_defaults(func=cmd_stats)
+
+    p = sub.add_parser("recategorize", help="re-run categories from stored embeddings (fast)")
+    p.add_argument("-n", "--dry-run", action="store_true")
+    p.add_argument("--device", default="auto")
+    p.set_defaults(func=cmd_recategorize)
+
+    p = sub.add_parser("categories", help="list categories, or --init a categories.json to edit")
+    p.add_argument("--init", action="store_true")
+    p.add_argument("-n", "--dry-run", action="store_true")
+    p.set_defaults(func=cmd_categories)
+
+    p = sub.add_parser("prune", help="drop index entries whose file is gone (index does this too, "
+                                     "and also recognises moved files)")
+    p.add_argument("paths", nargs="*", help="only entries under these directories (default: all)")
+    p.add_argument("-n", "--dry-run", action="store_true", help="show what would be removed; write nothing")
+    p.add_argument("-v", "--verbose", action="store_true", help="list the removed entries")
+    p.set_defaults(func=cmd_prune)
+
+    return ap
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+
+    app = open_app(args)  # opens nothing yet: connections and models are created on first use
+    try:
+        return args.func(app, args)
+    except ShotsearchError as e:
+        die(error_message(e))
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        return 130
+    except BrokenPipeError:  # e.g. `shotsearch search --paths x | head -1`
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        return 141
+    finally:
+        app.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

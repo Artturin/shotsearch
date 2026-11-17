@@ -1,0 +1,173 @@
+"""SQLite storage: schema, and one connection per thread.
+
+Connections are never shared between threads. Each thread gets its own
+read-only connection for searches and lookups, and, if it writes, its own
+read-write one. WAL mode lets readers carry on while one thread indexes.
+"""
+from __future__ import annotations
+
+import sqlite3
+import threading
+from pathlib import Path
+
+from shotsearch.core.config import BUSY_TIMEOUT_MS
+from shotsearch.core.errors import SQLiteTooOldError
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS files(
+    id             INTEGER PRIMARY KEY,
+    path           TEXT NOT NULL UNIQUE,
+    size           INTEGER,
+    mtime          REAL,
+    hash           TEXT,
+    width          INTEGER,
+    height         INTEGER,
+    ocr_text       TEXT NOT NULL DEFAULT '',
+    ocr_conf       REAL,
+    description    TEXT NOT NULL DEFAULT '',
+    category       TEXT,
+    category_score REAL,
+    embedding      BLOB,
+    error          TEXT,
+    indexed_at     REAL
+);
+CREATE INDEX IF NOT EXISTS files_hash ON files(hash);
+CREATE INDEX IF NOT EXISTS files_category ON files(category);
+CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
+    ocr_text, description, content='files', content_rowid='id', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS files_ai AFTER INSERT ON files BEGIN
+    INSERT INTO files_fts(rowid, ocr_text, description)
+    VALUES (new.id, new.ocr_text, new.description);
+END;
+CREATE TRIGGER IF NOT EXISTS files_ad AFTER DELETE ON files BEGIN
+    INSERT INTO files_fts(files_fts, rowid, ocr_text, description)
+    VALUES ('delete', old.id, old.ocr_text, old.description);
+END;
+CREATE TRIGGER IF NOT EXISTS files_au AFTER UPDATE OF ocr_text, description ON files BEGIN
+    INSERT INTO files_fts(files_fts, rowid, ocr_text, description)
+    VALUES ('delete', old.id, old.ocr_text, old.description);
+    INSERT INTO files_fts(rowid, ocr_text, description)
+    VALUES (new.id, new.ocr_text, new.description);
+END;
+"""
+
+UPSERT = """
+INSERT INTO files(path, size, mtime, hash, width, height, ocr_text, ocr_conf, description,
+                  category, category_score, embedding, error, indexed_at)
+VALUES(:path, :size, :mtime, :hash, :width, :height, :ocr_text, :ocr_conf, '',
+       :category, :category_score, :embedding, :error, :indexed_at)
+ON CONFLICT(path) DO UPDATE SET
+    size=excluded.size, mtime=excluded.mtime, hash=excluded.hash, width=excluded.width,
+    height=excluded.height, ocr_text=excluded.ocr_text, ocr_conf=excluded.ocr_conf,
+    description='', category=excluded.category, category_score=excluded.category_score,
+    embedding=excluded.embedding, error=excluded.error, indexed_at=excluded.indexed_at
+"""
+
+COPY = """
+INSERT INTO files(path, size, mtime, hash, width, height, ocr_text, ocr_conf, description,
+                  category, category_score, embedding, error, indexed_at)
+SELECT ?, ?, ?, hash, width, height, ocr_text, ocr_conf, description,
+       category, category_score, embedding, error, ?
+FROM files WHERE id=?
+"""
+
+
+def connect(db_path: Path, readonly: bool = False) -> sqlite3.Connection:
+    """Open one configured connection. `Database` hands these out per thread; tests use it directly."""
+    if sqlite3.sqlite_version_info < (3, 34, 0):
+        raise SQLiteTooOldError(sqlite3.sqlite_version)
+    # check_same_thread=False only so Database.close_all() can close a connection from the
+    # thread that shuts the application down; a connection is still used by one thread only.
+    if readonly:
+        if not db_path.exists():
+            con = sqlite3.connect(":memory:", check_same_thread=False)  # behave like an empty index
+            con.executescript(SCHEMA)
+        else:
+            # as_uri() percent-encodes '#', '?' and '%', which would otherwise cut the path short
+            con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False)
+        con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+    else:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(db_path, check_same_thread=False)
+        con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        con.execute("PRAGMA journal_mode=WAL")
+        con.executescript(SCHEMA)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+class Database:
+    """Per-thread connections to one index file."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self._lock = threading.Lock()
+        # (thread id, "ro" | "rw") -> connection. Keyed by the OS-level thread id rather than
+        # threading.local, whose contents do not survive between tasks on threads that were
+        # not started by Python (a Qt thread pool, for one).
+        self._connections: dict[tuple[int, str], sqlite3.Connection] = {}
+        self._placeholders: set[tuple[int, str]] = set()  # in-memory stand-ins for a missing file
+
+    def reader(self) -> sqlite3.Connection:
+        """This thread's read-only connection. A missing index file reads as an empty index."""
+        key = (threading.get_ident(), "ro")
+        with self._lock:
+            con = self._connections.get(key)
+            if con is not None and key in self._placeholders and self.path.exists():
+                con.close()  # the index has been created since: switch to the real file
+                self._placeholders.discard(key)
+                con = None
+            if con is None:
+                existed = self.path.exists()
+                con = self._connections[key] = connect(self.path, readonly=True)
+                if not existed:
+                    self._placeholders.add(key)
+            return con
+
+    def writer(self) -> sqlite3.Connection:
+        """This thread's read-write connection; creates the index file if needed."""
+        key = (threading.get_ident(), "rw")
+        with self._lock:
+            con = self._connections.get(key)
+            if con is None:
+                con = self._connections[key] = connect(self.path)
+            return con
+
+    def connection(self, readonly: bool) -> sqlite3.Connection:
+        return self.reader() if readonly else self.writer()
+
+    def close(self):
+        """Close the calling thread's connections."""
+        ident = threading.get_ident()
+        with self._lock:
+            for key in [k for k in self._connections if k[0] == ident]:
+                self._connections.pop(key).close()
+                self._placeholders.discard(key)
+
+    def close_all(self):
+        """Close every thread's connections. Only once nothing else is using the index."""
+        with self._lock:
+            for con in self._connections.values():
+                con.close()
+            self._connections.clear()
+            self._placeholders.clear()
+
+
+def get_meta(con, key, default=None):
+    row = con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return row[0] if row else default
+
+
+def set_meta(con, key, value):
+    con.execute("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value))
+
+
+def stored_model(con) -> str | None:
+    return get_meta(con, "embed_model")
+
+
+def has_embeddings(con) -> bool:
+    return bool(con.execute("SELECT 1 FROM files WHERE embedding IS NOT NULL LIMIT 1").fetchone())

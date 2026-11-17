@@ -1,0 +1,240 @@
+"""Plain data the core hands to frontends: results, plans, progress events, the cancel token."""
+from __future__ import annotations
+
+import enum
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from shotsearch.core.config import default_jobs
+from shotsearch.core.errors import OperationCancelled
+
+# Search snippets mark the matched text with these two control characters.
+HL_START, HL_END = "\x02", "\x03"
+
+
+# --------------------------------------------------------------------------- #
+# cancellation and progress
+# --------------------------------------------------------------------------- #
+
+class CancelToken:
+    """Set from any thread to ask a long operation to stop; it is checked between images."""
+
+    def __init__(self):
+        self._event = threading.Event()
+
+    def cancel(self):
+        self._event.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def raise_if_cancelled(self):
+        if self._event.is_set():
+            raise OperationCancelled
+
+
+class Stage(enum.Enum):
+    SCAN = "scan"                  # walking folders and hashing new files
+    MODELS = "models"              # loading OCR / the embedding model
+    ANALYSE = "analyse"            # OCR + embedding, one event per image
+    RECATEGORIZE = "recategorize"
+
+
+@dataclass(frozen=True)
+class ProgressEvent:
+    stage: Stage
+    current: int = 0
+    total: int = 0     # 0: not known (yet)
+    path: str = ""     # the file this step was about, if any
+    message: str = ""
+
+
+# Called on the thread that runs the operation. Must not raise.
+ProgressCallback = Callable[[ProgressEvent], None]
+
+
+class ModelState(enum.Enum):
+    NOT_LOADED = "not loaded"
+    LOADING = "loading"
+    READY = "ready"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class ModelStatus:
+    state: ModelState = ModelState.NOT_LOADED
+    model: str | None = None      # embedding model that is loaded / being loaded
+    message: str = ""             # what is happening, or why it failed
+    downloading: bool = False     # the model is not cached and is being fetched
+
+
+# --------------------------------------------------------------------------- #
+# search and lookups
+# --------------------------------------------------------------------------- #
+
+class SearchMode(enum.Enum):
+    HYBRID = "hybrid"       # OCR text and embeddings, fused by reciprocal rank
+    TEXT = "text"           # OCR text only: no model needed
+    SEMANTIC = "semantic"   # embeddings only: search by description
+
+
+@dataclass(frozen=True)
+class SearchQuery:
+    text: str = ""
+    mode: SearchMode = SearchMode.HYBRID
+    category: str | None = None
+    limit: int = 20
+    min_sim: float | None = None   # drop embedding matches below this cosine similarity
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    id: int
+    path: str
+    category: str | None
+    category_score: float | None
+    score: float                 # fused rank score; 0.0 for a category listing
+    similarity: float | None     # cosine similarity, when the embedding retriever found it
+    snippet: str                 # may contain HL_START / HL_END around matches
+
+    @property
+    def snippet_plain(self) -> str:
+        return self.snippet.replace(HL_START, "").replace(HL_END, "")
+
+
+@dataclass(frozen=True)
+class ImageRecord:
+    id: int
+    path: str
+    size: int | None
+    mtime: float | None
+    hash: str | None
+    width: int | None
+    height: int | None
+    ocr_text: str
+    ocr_conf: float | None
+    description: str
+    category: str | None
+    category_score: float | None
+    error: str | None
+    indexed_at: float | None
+
+
+@dataclass(frozen=True)
+class CategoryCount:
+    name: str | None      # None: images without a category (failed ones)
+    count: int
+    avg_score: float | None
+
+
+@dataclass(frozen=True)
+class Stats:
+    db_path: Path
+    model: str | None
+    total: int
+    with_text: int
+    errors: int
+    categories: list[CategoryCount]
+    error_files: list[tuple[str, str]] = field(default_factory=list)  # (path, error); only on request
+
+
+# --------------------------------------------------------------------------- #
+# indexing
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class IndexOptions:
+    paths: list[str | Path]
+    keep_missing: bool = False     # don't drop index entries for deleted files
+    retry_errors: bool = False     # re-analyse images that failed before
+    force: bool = False            # re-analyse every image under the paths
+    no_ocr: bool = False           # embeddings/categories only
+    ocr_params: dict | None = None
+    model: str | None = None       # None: the index's model, or the default for a new index
+    batch_size: int = 16
+    jobs: int = field(default_factory=default_jobs)
+
+
+@dataclass
+class Item:
+    path: Path
+    hash: str
+    size: int
+    mtime: float
+    row_id: int | None = None
+
+
+@dataclass
+class IndexPlan:
+    """What an index run will do. Building one reads the index and the disk but writes nothing."""
+    model: str = ""
+    roots: list[Path] = field(default_factory=list)
+    unchanged: int = 0
+    touched: list = field(default_factory=list)   # (row_id, size, mtime): same content, new mtime
+    moved: list = field(default_factory=list)     # (row_id, old_path, Item)
+    copies: list = field(default_factory=list)    # (source_row_id, Item): duplicate content
+    analyse: list = field(default_factory=list)   # Item: new or changed content
+    copies_after: list = field(default_factory=list)  # (source_path, Item): duplicates of new items
+    missing: list = field(default_factory=list)   # (row_id, path): gone from disk
+    warnings: list[str] = field(default_factory=list)  # files that could not be read while planning
+
+    @property
+    def duplicates(self) -> int:
+        return len(self.copies) + len(self.copies_after)
+
+    @property
+    def has_changes(self) -> bool:
+        return bool(self.touched or self.moved or self.copies or self.analyse or self.copies_after
+                    or self.missing)
+
+
+@dataclass
+class IndexReport:
+    plan: IndexPlan | None         # None only if cancelled while still scanning
+    dry_run: bool = False
+    analysed: int = 0              # images whose analysis was committed
+    errors: int = 0                # of those, how many failed (stored with their error)
+    cancelled: bool = False
+
+
+@dataclass
+class PrunePlan:
+    missing: list[tuple[int, str]]  # (row_id, path) of entries whose file is gone
+    dry_run: bool = False
+
+
+@dataclass(frozen=True)
+class CategoryChange:
+    old: str | None
+    new: str
+    count: int
+
+
+@dataclass
+class RecategorizePlan:
+    total: int                         # images with an embedding
+    changes: list[CategoryChange]      # most frequent first
+    dry_run: bool = False
+    cancelled: bool = False
+
+    @property
+    def changed(self) -> int:
+        return sum(c.count for c in self.changes)
+
+
+@dataclass
+class CategoriesDiff:
+    """The effect of writing a category mapping to categories.json."""
+    path: Path
+    existed: bool
+    added: dict[str, str] = field(default_factory=dict)
+    removed: dict[str, str] = field(default_factory=dict)
+    changed: dict[str, tuple[str, str]] = field(default_factory=dict)  # name -> (old prompt, new prompt)
+    dry_run: bool = False
+
+    @property
+    def has_changes(self) -> bool:
+        return bool(self.added or self.removed or self.changed or not self.existed)

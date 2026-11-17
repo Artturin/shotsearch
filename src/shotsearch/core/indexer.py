@@ -1,0 +1,269 @@
+"""Indexing: compare the disk with the index (the plan), then apply the plan."""
+from __future__ import annotations
+
+import functools
+import hashlib
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from shotsearch.core.categories import categories_fingerprint, categories_stale
+from shotsearch.core.db import COPY, UPSERT, set_meta
+from shotsearch.core.images import load_image
+from shotsearch.core.models import ModelManager, classify
+from shotsearch.core.types import (
+    CancelToken,
+    IndexOptions,
+    IndexPlan,
+    IndexReport,
+    Item,
+    ProgressCallback,
+    ProgressEvent,
+    PrunePlan,
+    Stage,
+)
+
+SCAN_REPORT_EVERY = 50  # files between progress events while scanning
+
+
+def chunks(seq, n):
+    for i in range(0, len(seq), n):
+        yield seq[i:i + n]
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def walk_images(root: Path, exts):
+    if root.is_file():
+        yield root
+        return
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for name in sorted(filenames):
+            if Path(name).suffix.lower() in exts:
+                yield Path(dirpath) / name
+
+
+def iter_images(roots: list[Path], exts):
+    seen: set[Path] = set()  # roots may overlap or repeat; each file once
+    for root in roots:
+        for p in walk_images(root, exts):
+            if p not in seen:
+                seen.add(p)
+                yield p
+
+
+def under(path: str, roots: list[Path]) -> bool:
+    return any(path == str(r) or path.startswith(str(r) + os.sep) for r in roots)
+
+
+def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *,
+              progress: ProgressCallback | None = None, cancel: CancelToken | None = None) -> IndexPlan:
+    """Read-only. Raises OperationCancelled if the token is set while scanning."""
+    plan = IndexPlan(roots=list(roots))
+    rows = {r["path"]: r for r in con.execute("SELECT id, path, size, mtime, hash, error FROM files")}
+    seen: set[str] = set()
+    new: list[Item] = []
+
+    for n, p in enumerate(iter_images(roots, exts), 1):
+        if cancel:
+            cancel.raise_if_cancelled()
+        key = str(p)
+        if progress and n % SCAN_REPORT_EVERY == 0:
+            progress(ProgressEvent(Stage.SCAN, current=n, path=key))
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        seen.add(key)
+        row = rows.get(key)
+        redo = bool(row) and (force or (retry_errors and bool(row["error"])))
+        if row and row["size"] == st.st_size and row["mtime"] == st.st_mtime:
+            if redo:
+                plan.analyse.append(Item(p, row["hash"], st.st_size, st.st_mtime, row["id"]))
+            else:
+                plan.unchanged += 1
+            continue
+        try:
+            h = sha256_file(p)
+        except OSError as e:
+            plan.warnings.append(f"{p}: {e}")
+            continue
+        if row and row["hash"] == h and not redo:
+            plan.touched.append((row["id"], st.st_size, st.st_mtime))
+        elif row:
+            plan.analyse.append(Item(p, h, st.st_size, st.st_mtime, row["id"]))
+        else:
+            new.append(Item(p, h, st.st_size, st.st_mtime))
+
+    missing = [r for path, r in rows.items() if path not in seen and under(path, roots)]
+    missing_by_hash: dict[str, list] = {}
+    for r in missing:
+        missing_by_hash.setdefault(r["hash"], []).append(r)
+    missing_ids = {r["id"] for r in missing}
+    # rows that will still exist afterwards and can donate their analysis
+    donors = {}
+    for r in rows.values():
+        if r["id"] not in missing_ids and r["hash"] and not r["error"]:
+            donors.setdefault(r["hash"], r["id"])
+
+    moved_ids = set()
+    new_hashes: dict[str, str] = {}
+    for it in new:
+        cands = None if force else missing_by_hash.get(it.hash)  # force: don't reuse stored analysis
+        if cands:
+            r = cands.pop()
+            moved_ids.add(r["id"])
+            plan.moved.append((r["id"], r["path"], it))
+            if not r["error"]:
+                donors.setdefault(it.hash, r["id"])  # later duplicates can copy from it
+        elif it.hash in donors and not force:
+            plan.copies.append((donors[it.hash], it))
+        elif it.hash in new_hashes:
+            plan.copies_after.append((new_hashes[it.hash], it))
+        else:
+            new_hashes[it.hash] = str(it.path)
+            plan.analyse.append(it)
+    plan.missing = [(r["id"], r["path"]) for r in missing if r["id"] not in moved_ids]
+    return plan
+
+
+def apply_plan(con, plan: IndexPlan, opts: IndexOptions, models: ModelManager, cats: dict[str, str], *,
+               progress: ProgressCallback | None = None, cancel: CancelToken | None = None) -> IndexReport:
+    """Write the plan to the index. Analysis is committed batch by batch, so a cancelled
+    run keeps every batch that was committed before the token was seen."""
+    report = IndexReport(plan=plan)
+    now = time.time()
+    with con:
+        for row_id, _old, it in plan.moved:
+            con.execute("UPDATE files SET path=?, size=?, mtime=? WHERE id=?",
+                        (str(it.path), it.size, it.mtime, row_id))
+        for row_id, size, mtime in plan.touched:
+            con.execute("UPDATE files SET size=?, mtime=? WHERE id=?", (size, mtime, row_id))
+        if not opts.keep_missing:
+            con.executemany("DELETE FROM files WHERE id=?", [(i,) for i, _ in plan.missing])
+        for src, it in plan.copies:
+            con.execute(COPY, (str(it.path), it.size, it.mtime, now, src))
+
+    if not plan.analyse:
+        return report
+    if cancel and cancel.cancelled:
+        report.cancelled = True
+        return report
+
+    # OCR is ~95% of the work. Several images at once with few threads each is
+    # both faster and much lighter on CPU than one image using every core.
+    if progress:
+        progress(ProgressEvent(Stage.MODELS, message="loading models"))
+    ocr = None if opts.no_ocr else models.ocr(opts.ocr_params, threads=2 if opts.jobs > 1 else None)
+    emb = models.embedder(plan.model)
+    cat_names = list(cats)
+    cat_emb = emb.texts(list(cats.values()))
+    with con:
+        set_meta(con, "embed_model", plan.model)
+        if not categories_stale(con, cats):  # else leave the old value so the warning stays
+            set_meta(con, "categories", categories_fingerprint(cats))
+
+    if progress:  # models are loaded: the first of len(plan.analyse) + 1 ANALYSE events
+        progress(ProgressEvent(Stage.ANALYSE, current=0, total=len(plan.analyse)))
+    pool = ThreadPoolExecutor(max_workers=opts.jobs)
+    try:
+        _analyse_batches(con, plan.analyse, opts.batch_size, pool, ocr, emb, cat_emb, cat_names,
+                         report, progress, cancel)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+    with con:
+        for src_path, it in plan.copies_after:
+            src = con.execute("SELECT id FROM files WHERE path=?", (src_path,)).fetchone()
+            if src:
+                con.execute(COPY, (str(it.path), it.size, it.mtime, time.time(), src["id"]))
+    return report
+
+
+def load_and_ocr(it: Item, ocr, cancel: CancelToken | None = None):
+    """-> (record for UPSERT, image for the embedder or None on error), or None once cancelled.
+
+    Runs in worker threads.
+    """
+    if cancel and cancel.cancelled:
+        return None
+    rec = {"path": str(it.path), "size": it.size, "mtime": it.mtime, "hash": it.hash,
+           "width": None, "height": None, "ocr_text": "", "ocr_conf": None, "category": None,
+           "category_score": None, "embedding": None, "error": None, "indexed_at": time.time()}
+    try:
+        im = load_image(it.path)
+        rec["width"], rec["height"] = im.size
+        if ocr:
+            rec["ocr_text"], rec["ocr_conf"] = ocr(im)
+        im.thumbnail((1024, 1024))  # the embedder resizes to 224/384 anyway
+        return rec, im
+    except Exception as e:  # noqa: BLE001 - keep going, record the error
+        rec["error"] = f"{type(e).__name__}: {e}"
+        return rec, None
+
+
+def _analyse_batches(con, items, batch_size, pool, ocr, emb, cat_emb, cat_names, report: IndexReport,
+                     progress: ProgressCallback | None, cancel: CancelToken | None):
+    import numpy as np
+    done = 0
+    for batch in chunks(items, batch_size):
+        records, images = [], []
+        for result in pool.map(functools.partial(load_and_ocr, ocr=ocr, cancel=cancel), batch):
+            if result is None:  # cancelled before this image was started
+                continue
+            rec, im = result
+            records.append(rec)
+            if im is not None:
+                images.append(im)
+            done += 1
+            if progress:
+                progress(ProgressEvent(Stage.ANALYSE, current=done, total=len(items), path=rec["path"]))
+        if cancel and cancel.cancelled:
+            report.cancelled = True  # the unfinished batch is dropped; committed ones stay
+            return
+
+        ok = [r for r in records if r["error"] is None]
+        if ok:
+            try:
+                vecs = emb.images(images)
+            except Exception:  # noqa: BLE001 - retry one at a time to isolate the bad image
+                vecs = []
+                for r, im in zip(ok, images):
+                    try:
+                        vecs.append(emb.images([im])[0])
+                    except Exception as e:  # noqa: BLE001
+                        r["error"] = f"embedding failed: {e}"
+                ok = [r for r in ok if r["error"] is None]
+            if len(vecs):
+                vecs = np.stack(vecs)
+                labels = classify(vecs, cat_emb, cat_names, emb.scale)
+                for r, vec, (cat, score) in zip(ok, vecs, labels):
+                    r["embedding"] = vec.astype(np.float32).tobytes()
+                    r["category"], r["category_score"] = cat, score
+
+        with con:
+            con.executemany(UPSERT, records)
+        report.analysed += len(records)
+        report.errors += sum(1 for r in records if r["error"])
+
+
+def find_missing(con, roots: list[Path] | None) -> list[tuple[int, str]]:
+    """Index entries whose file no longer exists (under `roots`, or anywhere)."""
+    return [(r["id"], r["path"]) for r in con.execute("SELECT id, path FROM files ORDER BY path")
+            if (roots is None or under(r["path"], roots)) and not os.path.exists(r["path"])]
+
+
+def prune(con, roots: list[Path] | None, dry_run: bool) -> PrunePlan:
+    plan = PrunePlan(missing=find_missing(con, roots), dry_run=dry_run)
+    if not dry_run and plan.missing:
+        with con:
+            con.executemany("DELETE FROM files WHERE id=?", [(i,) for i, _ in plan.missing])
+    return plan
