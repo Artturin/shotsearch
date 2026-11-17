@@ -191,7 +191,9 @@ class IndexScreen(SubScreen):
             yield Static("", id="summary")
         yield from self.compose_status()
 
-    def is_running(self) -> bool:
+    def indexing(self) -> bool:
+        """A run is in progress. (Not `is_running`: Textual uses that name to decide whether
+        a screen's message loop has started.)"""
         return self._cancel is not None
 
     def _switch(self, key: str) -> bool:
@@ -211,7 +213,7 @@ class IndexScreen(SubScreen):
             self.action_cancel()
 
     def start(self):
-        if self.is_running():
+        if self.indexing():
             return
         all_folders = self._switch("all")
         folder = self.query_one("#folder", Input).value.strip()
@@ -233,13 +235,13 @@ class IndexScreen(SubScreen):
             remember=self._switch("remember") and not all_folders, cancel=self._cancel), with_progress=True)
 
     def action_cancel(self):
-        if self.is_running():
+        if self.indexing():
             self._cancel.cancel()
             self.query_one("#cancel", Button).disabled = True
             self.query_one("#current", Static).update("Cancelling…")
 
     def action_back(self):
-        if self.is_running():
+        if self.indexing():
             self.action_cancel()  # first escape stops the run; the next one leaves
         else:
             self.dismiss()
@@ -249,7 +251,7 @@ class IndexScreen(SubScreen):
             self._cancel.cancel()
 
     def on_task_progress(self, message: TaskProgress):
-        if message.request != self._run or not self.is_running():
+        if message.request != self._run or not self.indexing():
             return
         event = message.event
         bar = self.query_one("#bar", ProgressBar)

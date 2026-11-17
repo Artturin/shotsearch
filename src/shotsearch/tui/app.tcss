@@ -18,7 +18,9 @@ ResultsList:focus ResultRow.-selected { background: $accent 40%; }
 ResultRow > Image, ResultRow > AutoImage, ResultRow > TGPImage, ResultRow > SixelImage,
 ResultRow > HalfcellImage, ResultRow > UnicodeImage { width: 12; height: 5; }
 
-StatusBar { dock: bottom; height: 1; padding: 0 1; background: $panel; color: $text-muted; }
+/* Not docked: Footer is docked to the bottom already, and two widgets docked to the same edge
+   overlap. In the normal layout it sits right above the footer, under the 1fr content. */
+StatusBar { height: 1; padding: 0 1; background: $panel; color: $text-muted; }
 
 #detail { height: 1fr; }
 #detail-image { width: auto; height: auto; max-width: 60%; }
