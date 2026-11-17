@@ -728,3 +728,62 @@ def test_kitty_images_get_full_colour(env, renderer, set_it):
     before = env.get("COLORTERM")
     note = ensure_full_colour(renderer, env)
     assert env.get("COLORTERM") == ("truecolor" if set_it else before) and bool(note) == set_it
+
+
+MARKUP_LIKE = "[/home 79%] [bold]not bold[/] [link=x]y[/link] [@click=app.quit]q[/]"
+
+
+def test_text_that_looks_like_markup_is_shown_as_it_is(app, pics, stubs):
+    """Reported crash: an OCR text with "[/home 79%]" in it was read as a closing markup tag."""
+    import json
+
+    from textual.widgets import Select
+
+    stubs.ocr.texts[(8, 8)] = MARKUP_LIKE  # red1, green, blue
+    app.categories_path.write_text(json.dumps({"[reddish]": "a red picture", "greenish": "a green picture",
+                                               "bluish": "a blue picture"}))
+    app.index(IndexOptions(paths=[pics]))
+
+    async def scenario():
+        tui = ShotSearchApp(app)
+        async with tui.run_test(size=SIZE) as pilot:
+            await until(pilot, lambda: tui.overview is not None)
+            await search(pilot, "home", SearchMode.TEXT)  # the reported search: matches the bracketed text
+            assert len(tui.main.results.results) == 3 and tui.is_running
+            await until(pilot, lambda: MARKUP_LIKE in static_text(tui.main, "#preview-info"))
+            row_text = str(tui.main.results._rows[0]._text.content)
+            assert "[/home 79%]" in row_text and "[bold]" in row_text
+            category = tui.main.query_one("#category", Select)
+            assert "[reddish]" in [o[1] for o in category._options]
+            category.value = "[reddish]"  # picking it searches ("home" within it); the name is shown, not parsed
+            await until(pilot, lambda: [Path(r.path).name for r in tui.main.results.results] == ["red1.png"])
+            await pilot.press("enter")
+            await until(pilot, lambda: isinstance(tui.screen, DetailScreen) and tui.screen.text == MARKUP_LIKE)
+            assert "[reddish]" in static_text(tui.screen, "#detail-info")
+            await pilot.press("escape")
+            await pilot.press("p")  # the profile list: its lines hold paths, shown as they are
+            await until(pilot, lambda: type(tui.screen).__name__ == "ProfilesScreen")
+            await pilot.pause(0.2)
+            assert tui.is_running
+    drive(scenario)
+
+
+def test_every_static_in_the_tui_shows_plain_text():
+    """Any Static the TUI creates shows data (paths, OCR text, errors): none may parse markup."""
+    import ast
+    import inspect
+
+    import shotsearch.tui.app
+    import shotsearch.tui.results
+    import shotsearch.tui.screens
+
+    missing = []
+    for module in (shotsearch.tui.app, shotsearch.tui.results, shotsearch.tui.screens):
+        for node in ast.walk(ast.parse(inspect.getsource(module))):
+            plain = isinstance(node, ast.Call) and any(
+                k.arg == "markup" and getattr(k.value, "value", True) is False for k in node.keywords)
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Static" and not plain:
+                missing.append(f"{module.__name__}:{node.lineno}")
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "notify" and not plain:
+                missing.append(f"{module.__name__}:{node.lineno} notify")  # notifications show paths and errors
+    assert missing == []

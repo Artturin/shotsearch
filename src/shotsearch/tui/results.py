@@ -31,7 +31,7 @@ class ResultRow(Horizontal):
     def __init__(self, renderer: str):
         super().__init__()
         self._image = RENDERERS[renderer]()
-        self._text = Static("")
+        self._text = Static("", markup=False)
         self.path: str | None = None
 
     def compose(self) -> ComposeResult:

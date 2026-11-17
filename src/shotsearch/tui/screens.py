@@ -9,6 +9,7 @@ from typing import ClassVar
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Input, Label, OptionList, ProgressBar, Static, Switch, TextArea
 from textual.widgets.option_list import Option
@@ -55,6 +56,9 @@ def open_folder(path: str) -> bool:
 
 class StatusBar(Static):
     """One line: profile, index stats, model state. Follows the app's `status_text`."""
+
+    def __init__(self, content: str = "", **kwargs):
+        super().__init__(content, markup=False, **kwargs)  # profile names and errors are data, not markup
 
     def on_mount(self):
         self.watch(self.app, "status_text", self._show)
@@ -106,7 +110,7 @@ class DetailScreen(SubScreen):
         with Horizontal(id="detail"):
             yield RENDERERS[self.app.images](id="detail-image")
             with Vertical(id="detail-side"):
-                yield Static(self._info(None), id="detail-info")
+                yield Static(self._info(None), id="detail-info", markup=False)
                 yield TextArea("", read_only=True, id="detail-text")
         yield from self.compose_status()
 
@@ -136,15 +140,15 @@ class DetailScreen(SubScreen):
 
     def action_copy_path(self):
         self.app.copy_to_clipboard(self.result.path)
-        self.notify("Copied path")
+        self.notify("Copied path", markup=False)
 
     def action_copy_text(self):
         self.app.copy_to_clipboard(self.text)
-        self.notify("Copied text")
+        self.notify("Copied text", markup=False)
 
     def action_open_folder(self):
         if not open_folder(self.result.path):
-            self.notify("xdg-open is not available", severity="error")
+            self.notify("xdg-open is not available", severity="error", markup=False)
 
 
 # --------------------------------------------------------------------------- #
@@ -187,8 +191,8 @@ class IndexScreen(SubScreen):
                 yield Button("Start", id="start", variant="primary")
                 yield Button("Cancel", id="cancel", disabled=True)
             yield ProgressBar(total=100, id="bar", show_eta=False)  # empty until a run starts, not "busy"
-            yield Static("", id="current")
-            yield Static("", id="summary")
+            yield Static("", id="current", markup=False)
+            yield Static("", id="summary", markup=False)
         yield from self.compose_status()
 
     def on_mount(self):
@@ -315,7 +319,7 @@ class CategoriesScreen(SubScreen):
             categories, note = dict(DEFAULT_CATEGORIES), f"{e}\nShowing the built-in categories instead."
         yield Label("One category per line as “name: prompt”. A prompt is a short description of what the image looks like.")
         yield TextArea(categories_to_text(categories), id="categories")
-        yield Static(note, id="outcome")
+        yield Static(note, id="outcome", markup=False)
         yield from self.compose_status()
 
     def on_mount(self):
@@ -390,10 +394,11 @@ class ModelsScreen(SubScreen):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="models"):
-            yield Static("Loading…", id="models-info")
+            yield Static("Loading…", id="models-info", markup=False)
             yield ProgressBar(total=100, id="bar", show_eta=False)  # empty until a run starts, not "busy"
             yield Static("r: preview switching the index to the configured embedding model\n"
-                         "o: preview redoing the text of images read with other OCR settings", id="outcome")
+                         "o: preview redoing the text of images read with other OCR settings",
+                         id="outcome", markup=False)
         yield from self.compose_status()
 
     def on_mount(self):
@@ -552,7 +557,7 @@ class ProfilesScreen(SubScreen):
         options.clear_options()
         current = self.core.profile.label
         for name, about in message.result:
-            options.add_option(Option(f"{'*' if name == current else ' '} {name:<16} {about}", id=name))
+            options.add_option(Option(Content(f"{'*' if name == current else ' '} {name:<16} {about}"), id=name))
         names = [name for name, _ in message.result]
         if current in names:
             options.highlighted = names.index(current)
@@ -571,7 +576,7 @@ class ProfilesScreen(SubScreen):
         try:
             create_profile(name)
         except ShotsearchError as e:
-            self.notify(str(e), severity="error")
+            self.notify(str(e), severity="error", markup=False)
             return
         if await self.app.switch_profile(name):
             self.dismiss()
@@ -586,7 +591,7 @@ class MessagesScreen(SubScreen):
 
     def compose(self) -> ComposeResult:
         note = f" ({self.app.images_note})" if self.app.images_note else ""
-        yield Static(f"Images: {self.app.images}{note}", id="images-note")
+        yield Static(f"Images: {self.app.images}{note}", id="images-note", markup=False)
         text = "\n".join(self.app.captured) or "Nothing has been printed or warned about."
         yield TextArea(text, read_only=True, id="messages")
         yield from self.compose_status()

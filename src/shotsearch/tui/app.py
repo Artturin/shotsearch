@@ -11,6 +11,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.content import Content
 from textual.reactive import reactive
 from textual.screen import Screen
 from textual.widgets import Footer, Input, Select, Static
@@ -85,12 +86,12 @@ class MainScreen(Tasks, Screen):
                          id="mode")
             yield Select([("All categories", ALL_CATEGORIES)], value=ALL_CATEGORIES, allow_blank=False, id="category")
             yield Input(value=str(DEFAULT_LIMIT), type="integer", id="limit")
-        yield Static("", id="hits")
+        yield Static("", id="hits", markup=False)
         with Horizontal(id="body"):
             yield ResultsList(self.app.images, id="results")
             with Vertical(id="preview"):
                 yield RENDERERS[self.app.images](id="preview-image")
-                yield Static("", id="preview-info")
+                yield Static("", id="preview-info", markup=False)
         yield StatusBar("")
         yield Footer()
 
@@ -118,7 +119,8 @@ class MainScreen(Tasks, Screen):
         select = self.query_one("#category", Select)
         current = select.value if isinstance(select.value, str) else ALL_CATEGORIES
         self._filling = True
-        select.set_options([("All categories", ALL_CATEGORIES), *((name, name) for name in categories)])
+        # category names come from categories.json: shown as they are, never read as markup
+        select.set_options([("All categories", ALL_CATEGORIES), *((Content(name), name) for name in categories)])
         select.value = current if current in categories else ALL_CATEGORIES
         self.call_after_refresh(self._filled)
 
@@ -225,12 +227,12 @@ class MainScreen(Tasks, Screen):
         result = self.results.current
         if result is not None:
             self.app.copy_to_clipboard(result.path)
-            self.notify("Copied path")
+            self.notify("Copied path", markup=False)
 
     def action_open_folder(self):
         result = self.results.current
         if result is not None and not open_folder(result.path):
-            self.notify("xdg-open is not available", severity="error")
+            self.notify("xdg-open is not available", severity="error", markup=False)
 
     def action_open(self, what: str):
         screens = {"index": IndexScreen, "categories": CategoriesScreen, "models": ModelsScreen,
@@ -330,7 +332,7 @@ class ShotSearchApp(Tasks, App):
         self.captured.append(text)
         del self.captured[:-500]
         if event.stderr:
-            self.notify(text[:300], severity="warning", title="Message (see !)")
+            self.notify(text[:300], severity="warning", title="Message (see !)", markup=False)
 
     def action_messages(self):
         self.push_screen(MessagesScreen())
@@ -340,12 +342,12 @@ class ShotSearchApp(Tasks, App):
     async def switch_profile(self, name: str | None) -> bool:
         """Put the app on another profile. Background work on the old index is waited for first."""
         if self._open_profile is None:
-            self.notify("Profiles cannot be switched in this session", severity="error")
+            self.notify("Profiles cannot be switched in this session", severity="error", markup=False)
             return False
         try:
             core = self._open_profile(name)
         except ShotsearchError as e:
-            self.notify(str(e), severity="error")
+            self.notify(str(e), severity="error", markup=False)
             return False
         self._overview_request += 1
         await self.workers.wait_for_complete()
