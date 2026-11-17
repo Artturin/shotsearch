@@ -40,13 +40,17 @@ def diff_categories(old: dict[str, str], new: dict[str, str], path: Path, existe
 
 
 def write_categories(path: Path, categories: dict[str, str], *, dry_run: bool = False,
-                     overwrite: bool = True) -> CategoriesDiff:
-    """Write categories.json. Returns what changes against the current list; a dry run only does that."""
+                     overwrite: bool = True, current: dict[str, str] | None = None) -> CategoriesDiff:
+    """Write categories.json. Returns what changes against the current list; a dry run only does that.
+
+    `current` is the list in effect when it does not come from `path` (a profile using the default one's).
+    """
     validate_categories(categories)
     existed = path.exists()
     if existed and not overwrite:
         raise CategoriesExistError(path)
-    diff = diff_categories(load_categories(path), categories, path, existed, dry_run)
+    diff = diff_categories(load_categories(path) if current is None else current, categories, path, existed,
+                           dry_run)
     if not dry_run:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(categories, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

@@ -216,4 +216,4 @@ def test_gui_subcommand_starts_the_gui_with_the_chosen_index(run, monkeypatch, t
     started = []
     monkeypatch.setattr(gui, "run", lambda **kw: started.append(kw) or 0)
     assert run("gui", "--device", "cpu") == (0, "", "")
-    assert started == [{"db_path": tmp_path / "index.db", "device": "cpu"}]
+    assert started == [{"db_path": tmp_path / "index.db", "device": "cpu", "profile": None}]

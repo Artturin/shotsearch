@@ -93,3 +93,19 @@ class MissingDependencyError(ShotsearchError):
     def __init__(self, component: str, detail: str):
         self.component, self.detail = component, detail
         super().__init__(detail)
+
+
+class ProfileError(ShotsearchError):
+    """An unusable profile name, or a profile that does not exist (or already does)."""
+
+    def __init__(self, reason: str, name: str | None = None):
+        self.reason, self.name = reason, name
+        super().__init__(reason)
+
+
+class NoFoldersError(ShotsearchError):
+    """An index run was given no paths and the profile has no folders configured."""
+
+    def __init__(self, settings_path: Path):
+        self.settings_path = settings_path
+        super().__init__(f'nothing to index: no paths given and no "folders" in {settings_path}')

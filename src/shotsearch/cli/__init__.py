@@ -25,6 +25,7 @@ from shotsearch.cli.picker import fzf_available, pick
 from shotsearch.cli.render import Progress, Style, die, print_plan, tilde, warn
 from shotsearch.core import (
     DEFAULT_MODEL,
+    DEFAULT_PROFILE,
     HL_END,
     HL_START,
     PROG,
@@ -35,6 +36,7 @@ from shotsearch.core import (
     ModelMismatchError,
     ModelStatus,
     NoEmbeddingsError,
+    NoFoldersError,
     ProgressEvent,
     SearchMode,
     SearchQuery,
@@ -42,8 +44,13 @@ from shotsearch.core import (
     ShotSearch,
     ShotsearchError,
     Stage,
+    config_dir,
+    create_profile,
     default_db,
     default_jobs,
+    list_profiles,
+    resolve_profile,
+    selected_profile_name,
 )
 
 DEVICE_HELP = "torch device: auto, cpu, cuda (default: config.json, else auto)"
@@ -61,6 +68,8 @@ def error_message(e: ShotsearchError) -> str:
         return "give a query, a --category, or both"
     if isinstance(e, NoEmbeddingsError):
         return "index has no embeddings yet; run `index` first"
+    if isinstance(e, NoFoldersError):
+        return f'give the folders to index, or list them as "folders" in {e.settings_path}'
     if isinstance(e, MissingDependencyError):
         if e.component == "ocr":
             return "rapidocr is not installed (pip install rapidocr onnxruntime)"
@@ -77,7 +86,8 @@ def open_app(args) -> ShotSearch:
     """The index and models for this run. Opens nothing yet, but reads config.json (for the device)."""
     models = ModelManager(download_progress=True)
     models.subscribe(on_model_status)
-    app = ShotSearch(args.db, models=models)
+    # an explicit --db wins; otherwise the profile decides where its index is
+    app = ShotSearch(args.db if args.db_given else None, models=models, profile=resolve_profile(args.profile))
     models.set_device(getattr(args, "device", None) or app.settings().device)  # flag, else config.json
     return app
 
@@ -192,7 +202,7 @@ def cmd_pick(app: ShotSearch, args):
         print("no matches", file=sys.stderr)
         return 1
     app.close()  # fzf may stay open for a long time: don't hold the index meanwhile
-    return pick(results, args.db)
+    return pick(results, app.db_path)
 
 
 def cmd_show(app: ShotSearch, args):
@@ -213,7 +223,7 @@ def cmd_show(app: ShotSearch, args):
 
 def cmd_stats(app: ShotSearch, args):
     st = app.stats(with_errors=args.errors)
-    print(f"index      {args.db}")
+    print(f"index      {app.db_path}")
     print(f"model      {st.model or '-'}")
     print(f"images     {st.total} ({st.with_text} with text, {st.errors} errors)")
     print("categories:")
@@ -246,8 +256,7 @@ def cmd_categories(app: ShotSearch, args):
         else:
             print(f"wrote {p}; edit it, then run `{PROG} recategorize`")
         return 0
-    src = str(p) if p.exists() else "built-in defaults"
-    print(f"categories ({src}):")
+    print(f"categories ({app.categories_source() or 'built-in defaults'}):")
     for name, prompt in app.categories().items():
         print(f"  {name:<14} {prompt}")
     return 0
@@ -294,13 +303,46 @@ def cmd_config(app: ShotSearch, args):
     settings = app.settings()
     pending = app.pending()
     src = str(p) if p.exists() else "built-in defaults"
+    if not app.profile.is_default:
+        base = resolve_profile(None).settings_path
+        src = (f"profile {app.profile.label}: {p if p.exists() else 'no config.json of its own'}; "
+               f"other keys from {base if base.exists() else 'the built-in defaults'}")
     print(f"settings ({src}):")
     print(f"  embedding model  {settings.embedding_model or f'(not set: the index decides, else {DEFAULT_MODEL})'}")
     print(f"  device           {settings.device}")
     print(f"  ocr              {json.dumps(settings.ocr, ensure_ascii=False) if settings.ocr else '(RapidOCR defaults)'}")
-    print(f"index ({args.db}):")
+    for n, folder in enumerate(app.folders()):
+        print(f"  {'folders' if n == 0 else '':<16} {tilde(str(folder))}")
+    print(f"index ({app.db_path}):")
     print(f"  embedding model  {pending.index_model or '-'}")
     warn_if_pending(app)
+    return 0
+
+
+def cmd_profiles(app: ShotSearch, args):
+    if args.create:
+        profile = create_profile(args.create, dry_run=args.dry_run)
+        if args.dry_run:
+            print(f"[dry-run] would create profile {profile.label} in {profile.config_dir}")
+        else:
+            print(f"created profile {profile.label} ({profile.config_dir}); use it with `{PROG} --profile "
+                  f"{profile.label} ...`. It uses the default profile's categories and models until it has its own.")
+        return 0
+    print(f"profiles ({config_dir() / 'profiles'}):")
+    for name in [None, *list_profiles()]:
+        mark = "*" if name == app.profile.name else " "
+        label = name or DEFAULT_PROFILE
+        try:
+            other = app if name == app.profile.name else ShotSearch(models=app.models, profile=resolve_profile(name))
+            try:
+                print(f"{mark} {label:<14} {other.stats().total:6} images  {tilde(str(other.db_path))}")
+                for folder in other.folders():
+                    print(f"    folder  {tilde(str(folder))}")
+            finally:
+                if other is not app:
+                    other.close()
+        except ShotsearchError as e:
+            print(f"{mark} {label:<14}      ? images  ({e})")
     return 0
 
 
@@ -311,7 +353,7 @@ def cmd_gui(_app: ShotSearch, args):
         if (e.name or "").split(".")[0] != "PySide6":
             raise
         die(GUI_MISSING)
-    return run(db_path=args.db, device=args.device)
+    return run(db_path=args.db if args.db_given else None, device=args.device, profile=args.profile)
 
 
 # --------------------------------------------------------------------------- #
@@ -338,22 +380,35 @@ def json_object(value: str) -> dict:
     return data
 
 
+class StoreDb(argparse.Action):
+    """Stores --db and notes that it was given: only then does it override the profile's index."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        namespace.db, namespace.db_given = values, True
+
+
 def build_parser():
     from shotsearch import __version__
     ap = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n\n")[0])
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    ap.add_argument("--db", type=Path, default=default_db(),
+    ap.add_argument("--db", type=Path, default=default_db(), action=StoreDb,
                     help="index database (default: %(default)s; env SHOTSEARCH_DB)")
-    # --db is also accepted after the subcommand; SUPPRESS keeps an absent one
-    # from overwriting the value parsed before it.
+    ap.add_argument("--profile", default=selected_profile_name(), metavar="NAME",
+                    help="use this profile's index, categories and settings (env SHOTSEARCH_PROFILE; "
+                         "see `profiles`)")
+    ap.set_defaults(db_given=False)
+    # --db and --profile are also accepted after the subcommand; SUPPRESS keeps an
+    # absent one from overwriting the value parsed before it.
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--db", type=Path, default=argparse.SUPPRESS,
+    common.add_argument("--db", type=Path, default=argparse.SUPPRESS, action=StoreDb,
                         help="index database (may also be given before the command)")
+    common.add_argument("--profile", default=argparse.SUPPRESS, metavar="NAME",
+                        help="profile to use (may also be given before the command)")
     sub = ap.add_subparsers(dest="cmd", required=True, parser_class=functools.partial(
         argparse.ArgumentParser, parents=[common]))
 
     p = sub.add_parser("index", help="add/update images (also handles moves, duplicates, deletions)")
-    p.add_argument("paths", nargs="+", help="directories or image files")
+    p.add_argument("paths", nargs="*", help="directories or image files (default: \"folders\" in config.json)")
     p.add_argument("-n", "--dry-run", action="store_true", help="show what would change; write nothing")
     p.add_argument("-v", "--verbose", action="store_true", help="with --dry-run, list every file")
     p.add_argument("--keep-missing", action="store_true", help="don't drop index entries for deleted files")
@@ -424,6 +479,11 @@ def build_parser():
     p.add_argument("--init", action="store_true")
     p.add_argument("-n", "--dry-run", action="store_true")
     p.set_defaults(func=cmd_config)
+
+    p = sub.add_parser("profiles", help="list the profiles (separate indexes), or --create one")
+    p.add_argument("--create", metavar="NAME", help="make a new profile")
+    p.add_argument("-n", "--dry-run", action="store_true")
+    p.set_defaults(func=cmd_profiles)
 
     p = sub.add_parser("prune", help="drop index entries whose file is gone (index does this too, "
                                      "and also recognises moved files)")

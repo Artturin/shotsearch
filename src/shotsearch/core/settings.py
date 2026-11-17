@@ -6,7 +6,12 @@
       "ocr": {"Rec.lang_type": "korean", "Rec.ocr_version": "PP-OCRv5", "Rec.model_type": "mobile"}
     }
 
-Every key is optional. `ocr` holds RapidOCR parameters as they are.
+Every key is optional. `ocr` holds RapidOCR parameters as they are. Two more keys say where
+things are: "db" (the index file) and "folders" (the picture folders `index` goes through when
+it is given none). A relative path is relative to the config file.
+
+A named profile's config.json is laid over the default profile's: it inherits the model keys
+it does not set itself. "db" and "folders" are never inherited.
 """
 from __future__ import annotations
 
@@ -21,14 +26,31 @@ DEFAULT_DEVICE = "auto"
 _NOT_IN_FINGERPRINT = ("EngineConfig.", "Global.log_level")
 
 
+MODEL_KEYS = ("embedding_model", "device", "ocr")  # inherited from the default profile, key by key
+LOCATION_KEYS = ("db", "folders")                   # a profile's own, never inherited
+
+
 @dataclass(frozen=True)
 class Settings:
     embedding_model: str | None = None        # None: keep the index's model; the default for a new index
     device: str = DEFAULT_DEVICE              # torch device for the embedding model: auto, cpu, cuda, ...
     ocr: dict = field(default_factory=dict)   # RapidOCR params, e.g. {"Rec.lang_type": "korean"}
+    db: str | None = None                     # index file; None: the profile's standard location
+    folders: tuple[str, ...] = ()             # picture folders to index when no paths are given
 
     def to_dict(self) -> dict:
-        return {"embedding_model": self.embedding_model, "device": self.device, "ocr": dict(self.ocr)}
+        """Every key, as compared and shown."""
+        return {"embedding_model": self.embedding_model, "device": self.device, "ocr": dict(self.ocr),
+                "db": self.db, "folders": list(self.folders)}
+
+    def to_file(self, inherited: Settings | None = None) -> dict:
+        """What goes into config.json: locations only when set and, with `inherited`,
+        only the model keys that differ from it (the rest keep following the default profile)."""
+        full = self.to_dict()
+        base = inherited.to_dict() if inherited is not None else None
+        out = {k: full[k] for k in MODEL_KEYS if base is None or full[k] != base[k]}
+        out.update({k: full[k] for k in LOCATION_KEYS if full[k]})
+        return out
 
 
 @dataclass
@@ -47,7 +69,7 @@ class SettingsDiff:
 def parse_settings(data, path: Path | None = None) -> Settings:
     if not isinstance(data, dict):
         raise SettingsError('expected a JSON object like {"embedding_model": "...", "device": "auto", "ocr": {}}', path)
-    unknown = sorted(set(data) - {"embedding_model", "device", "ocr"})
+    unknown = sorted(set(data) - {*MODEL_KEYS, *LOCATION_KEYS})
     if unknown:
         raise SettingsError(f"unknown setting(s): {', '.join(map(str, unknown))}", path)
     model = data.get("embedding_model")
@@ -60,34 +82,60 @@ def parse_settings(data, path: Path | None = None) -> Settings:
     ocr = {} if ocr is None else ocr
     if not isinstance(ocr, dict) or not all(isinstance(k, str) for k in ocr):
         raise SettingsError('ocr must be an object of RapidOCR parameters, e.g. {"Rec.lang_type": "korean"}', path)
-    return Settings(embedding_model=model.strip() if model else None, device=device.strip(), ocr=dict(ocr))
+    db = data.get("db")
+    if db is not None and not (isinstance(db, str) and db.strip()):
+        raise SettingsError("db must be the path of the index file, or null", path)
+    folders = data.get("folders")
+    folders = [] if folders is None else folders
+    if not isinstance(folders, list) or not all(isinstance(f, str) and f.strip() for f in folders):
+        raise SettingsError('folders must be a list of paths, e.g. ["~/Pictures/Screenshots"]', path)
+    return Settings(embedding_model=model.strip() if model else None, device=device.strip(), ocr=dict(ocr),
+                    db=db.strip() if db else None, folders=tuple(f.strip() for f in folders))
 
 
-def load_settings(path: Path) -> Settings:
-    """The settings in `path`, or the built-in defaults if it does not exist."""
+def _read(path: Path) -> dict:
+    """The JSON object in `path` ({} if there is no file), checked to be usable settings."""
     if not path.exists():
-        return Settings()
+        return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         raise SettingsError(str(e), path) from e
-    return parse_settings(data, path)
+    parse_settings(data, path)
+    return data
 
 
-def write_settings(path: Path, settings: Settings, *, dry_run: bool = False,
-                   overwrite: bool = True) -> SettingsDiff:
+def load_settings(path: Path, inherit: Path | None = None) -> Settings:
+    """The settings in `path`, or the built-in defaults if it does not exist.
+
+    With `inherit` (the default profile's config.json), model keys missing from `path` come from there.
+    """
+    own = _read(path)
+    base = _read(inherit) if inherit is not None else {}
+    return parse_settings({**{k: base[k] for k in MODEL_KEYS if k in base}, **own}, path)
+
+
+def write_settings(path: Path, settings: Settings, *, dry_run: bool = False, overwrite: bool = True,
+                   inherit: Path | None = None) -> SettingsDiff:
     """Write config.json. Returns what changes against the current settings; a dry run only does that."""
     new = parse_settings(settings.to_dict())
     existed = path.exists()
     if existed and not overwrite:
         raise SettingsExistError(path)
-    old = load_settings(path).to_dict()
+    old = load_settings(path, inherit).to_dict()
     diff = SettingsDiff(path=path, existed=existed, dry_run=dry_run,
                         changed={k: (old[k], v) for k, v in new.to_dict().items() if old[k] != v})
     if not dry_run:
+        content = new.to_file(load_settings(inherit) if inherit is not None else None)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(new.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        path.write_text(json.dumps(content, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return diff
+
+
+def resolve_path(text: str, relative_to: Path) -> Path:
+    """A path from a config file: `~` expanded, a relative one taken from the file's directory."""
+    path = Path(text).expanduser()
+    return path if path.is_absolute() else relative_to / path
 
 
 def ocr_fingerprint(params: dict | None) -> str:

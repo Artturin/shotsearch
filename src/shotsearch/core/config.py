@@ -41,16 +41,26 @@ def xdg(var: str, fallback: str) -> Path:
     return Path(os.environ.get(var) or Path.home() / fallback) / PROG
 
 
+def config_dir() -> Path:
+    """Where the default profile's categories.json and config.json live; named profiles are below it."""
+    return xdg("XDG_CONFIG_HOME", ".config")
+
+
+def data_dir() -> Path:
+    return xdg("XDG_DATA_HOME", ".local/share")
+
+
 def default_db() -> Path:
-    return Path(os.environ.get("SHOTSEARCH_DB") or xdg("XDG_DATA_HOME", ".local/share") / "index.db")
+    """The default profile's index, unless its config.json names another."""
+    return Path(os.environ.get("SHOTSEARCH_DB") or data_dir() / "index.db")
 
 
 def categories_file() -> Path:
-    return xdg("XDG_CONFIG_HOME", ".config") / "categories.json"
+    return config_dir() / "categories.json"
 
 
 def config_file() -> Path:
-    return xdg("XDG_CONFIG_HOME", ".config") / "config.json"
+    return config_dir() / "config.json"
 
 
 def default_jobs() -> int:

@@ -1,23 +1,26 @@
 """`ShotSearch`: the one object a frontend holds. Everything a UI can do goes through it."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from shotsearch.core import categories as _categories
 from shotsearch.core import indexer, search
 from shotsearch.core import reembed as _reembed
 from shotsearch.core import settings as _settings
-from shotsearch.core.config import DEFAULT_CATEGORIES, DEFAULT_MODEL, categories_file, config_file, default_db
+from shotsearch.core.config import DEFAULT_MODEL
 from shotsearch.core.db import Database, has_embeddings, ocr_settings_column, set_meta, stored_model
 from shotsearch.core.errors import (
     ModelMismatchError,
     NoEmbeddingsError,
+    NoFoldersError,
     NotIndexedError,
     OperationCancelled,
     PathNotFoundError,
 )
 from shotsearch.core.images import supported_extensions
 from shotsearch.core.models import ModelManager, classify
+from shotsearch.core.profiles import Profile, default_profile
 from shotsearch.core.settings import Settings, SettingsDiff
 from shotsearch.core.types import (
     CancelToken,
@@ -51,14 +54,33 @@ class ShotSearch:
 
     Every mutating method takes `dry_run`: it then goes through a read-only
     connection, returns the same plan object, and writes nothing.
+
+    Which files are used follows from `profile` (default: the default profile). A named
+    profile falls back to the default profile's categories.json and, key by key, to its
+    config.json. An explicit `categories_path` or `settings_path` is used as it is, with
+    no fallback. The index is `db_path` if given; else, for the default profile,
+    $SHOTSEARCH_DB; else "db" in the profile's config.json; else its standard location.
     """
 
     def __init__(self, db_path: Path | None = None, *, models: ModelManager | None = None,
-                 categories_path: Path | None = None, settings_path: Path | None = None):
-        self.db = Database(Path(db_path) if db_path else default_db())
+                 categories_path: Path | None = None, settings_path: Path | None = None,
+                 profile: Profile | None = None):
+        self.profile = profile or default_profile()
         self.models = models or ModelManager()
-        self._categories_path = categories_path
-        self._settings_path = settings_path
+        inherits = not self.profile.is_default
+        self._categories_path = categories_path or self.profile.categories_path
+        self._categories_fallback = default_profile().categories_path if inherits and not categories_path else None
+        self._settings_path = settings_path or self.profile.settings_path
+        self._settings_inherit = default_profile().settings_path if inherits and not settings_path else None
+        self.db = Database(Path(db_path) if db_path else self._configured_db())
+
+    def _configured_db(self) -> Path:
+        if self.profile.is_default and os.environ.get("SHOTSEARCH_DB"):
+            return Path(os.environ["SHOTSEARCH_DB"])
+        configured = self.settings().db  # raises SettingsError for an unusable config.json
+        if configured:
+            return _settings.resolve_path(configured, self._settings_path.parent)
+        return self.profile.standard_db
 
     @property
     def db_path(self) -> Path:
@@ -66,11 +88,13 @@ class ShotSearch:
 
     @property
     def categories_path(self) -> Path:
-        return self._categories_path or categories_file()
+        """This profile's own categories.json: where category edits are written."""
+        return self._categories_path
 
     @property
     def settings_path(self) -> Path:
-        return self._settings_path or config_file()
+        """This profile's own config.json: where settings are written."""
+        return self._settings_path
 
     def close(self):
         self.db.close_all()
@@ -78,19 +102,27 @@ class ShotSearch:
     # -- settings ------------------------------------------------------------- #
 
     def settings(self) -> Settings:
-        """Which models to use: config.json, or the built-in defaults. Raises SettingsError."""
-        return _settings.load_settings(self.settings_path)
+        """The settings in effect: config.json (laid over the default profile's for a named
+        profile), or the built-in defaults. Raises SettingsError."""
+        return _settings.load_settings(self._settings_path, self._settings_inherit)
 
     def write_settings(self, settings: Settings, *, dry_run: bool = False) -> SettingsDiff:
-        """Write config.json. Changes nothing in the index: see `pending()` for what then lags behind."""
-        return _settings.write_settings(self.settings_path, settings, dry_run=dry_run)
+        """Write this profile's config.json. Changes nothing in the index: see `pending()` for
+        what then lags behind. A changed "db" takes effect when the profile is opened again."""
+        return _settings.write_settings(self._settings_path, settings, dry_run=dry_run,
+                                        inherit=self._settings_inherit)
 
     def init_settings(self, *, dry_run: bool = False) -> SettingsDiff:
         """Write a config.json to edit, describing what is in use now. Raises SettingsExistError."""
+        from dataclasses import replace
         con = self.db.reader()
         model = (stored_model(con) if has_embeddings(con) else None) or DEFAULT_MODEL
-        return _settings.write_settings(self.settings_path, Settings(embedding_model=model),
-                                        dry_run=dry_run, overwrite=False)
+        return _settings.write_settings(self._settings_path, replace(self.settings(), embedding_model=model),
+                                        dry_run=dry_run, overwrite=False, inherit=self._settings_inherit)
+
+    def folders(self) -> list[Path]:
+        """The profile's picture folders ("folders" in its config.json)."""
+        return [_settings.resolve_path(f, self._settings_path.parent) for f in self.settings().folders]
 
     def ocr_params(self, extra: dict | None = None) -> dict:
         """The RapidOCR parameters in effect: the settings' `ocr`, overridden by `extra`."""
@@ -143,21 +175,32 @@ class ShotSearch:
 
     # -- categories ----------------------------------------------------------- #
 
+    def categories_source(self) -> Path | None:
+        """The categories.json in effect: the profile's own, else the default profile's; None: built-in list."""
+        for path in (self._categories_path, self._categories_fallback):
+            if path is not None and path.exists():
+                return path
+        return None
+
     def categories(self) -> dict[str, str]:
         """The current category prompts: categories.json, or the built-in defaults."""
-        return _categories.load_categories(self.categories_path)
+        return _categories.load_categories(self.categories_source() or self._categories_path)
 
     def categories_stale(self) -> bool:
         """True if images were labelled with a different category list than the current one."""
         return _categories.categories_stale(self.db.reader(), self.categories())
 
     def write_categories(self, categories: dict[str, str], *, dry_run: bool = False) -> CategoriesDiff:
-        return _categories.write_categories(self.categories_path, categories, dry_run=dry_run)
+        """Write this profile's own categories.json (it then no longer follows the default profile's)."""
+        return _categories.write_categories(self._categories_path, categories, dry_run=dry_run,
+                                            current=self.categories())
 
     def init_categories(self, *, dry_run: bool = False) -> CategoriesDiff:
-        """Write the built-in defaults as a file to edit. Raises CategoriesExistError."""
-        return _categories.write_categories(self.categories_path, dict(DEFAULT_CATEGORIES),
-                                            dry_run=dry_run, overwrite=False)
+        """Write the categories in use (the built-in list, or what a named profile inherits)
+        as this profile's own file to edit. Raises CategoriesExistError."""
+        current = self.categories() if not self._categories_path.exists() else None
+        return _categories.write_categories(self._categories_path, current or self.categories(),
+                                            dry_run=dry_run, overwrite=False, current=current)
 
     def recategorize(self, *, dry_run: bool = False, categories: dict[str, str] | None = None,
                      progress: ProgressCallback | None = None,
@@ -212,9 +255,12 @@ class ShotSearch:
 
         Raises PathNotFoundError, ModelMismatchError, OperationCancelled.
         """
-        roots = self._resolve(opts.paths)
-        con = self.db.connection(readonly=dry_run)
         settings = self.settings()
+        paths = opts.paths or [_settings.resolve_path(f, self._settings_path.parent) for f in settings.folders]
+        if not paths:
+            raise NoFoldersError(self._settings_path)
+        roots = self._resolve(paths)
+        con = self.db.connection(readonly=dry_run)
         prev, embedded = stored_model(con), has_embeddings(con)
         if opts.model is not None:
             model = opts.model

@@ -148,7 +148,7 @@ class Stats:
 
 @dataclass
 class IndexOptions:
-    paths: list[str | Path]
+    paths: list[str | Path] = field(default_factory=list)  # empty: the profile's "folders"
     keep_missing: bool = False     # don't drop index entries for deleted files
     retry_errors: bool = False     # re-analyse images that failed before
     force: bool = False            # re-analyse every image under the paths

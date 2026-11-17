@@ -118,8 +118,11 @@ CATEGORIES = {"reddish": "a red picture", "greenish": "a green picture", "bluish
 
 @pytest.fixture(autouse=True)
 def no_user_config(monkeypatch, tmp_path):
-    """Tests never read (or write) the real ~/.config/shotsearch."""
+    """Tests never read (or write) the real ~/.config/shotsearch or ~/.local/share/shotsearch."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
+    monkeypatch.delenv("SHOTSEARCH_PROFILE", raising=False)
+    monkeypatch.delenv("SHOTSEARCH_DB", raising=False)
 
 
 @pytest.fixture
