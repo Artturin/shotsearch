@@ -24,6 +24,7 @@ uv sync --extra gui       # optional: the Qt GUI (PySide6-Essentials)
 uv sync --extra tui       # optional: the terminal UI (Textual + textual-image)
 uv run shotsearch --help
 uv run pytest             # tests (no models, network or display needed)
+uv run ty check           # type check (`uv check` does the same with a ty that uv picks)
 uv tool install .         # optional: put `shotsearch` on your PATH
 uv tool install '.[gui]'  # ... or with the GUI (or '.[tui]', or '.[gui,tui]')
 ```

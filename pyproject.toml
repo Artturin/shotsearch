@@ -31,6 +31,9 @@ shotsearch = "shotsearch.cli:main"
 dev = [
     "ruff>=0.7", "pytest>=8", "pytest-qt>=4.4", "PySide6-Essentials>=6.8",
     "textual>=8", "textual-image[textual]>=0.14",
+    # ty, the type checker: `uv run ty check` uses the version in uv.lock (`uv check` runs the same
+    # checks with a ty that uv picks). pillow-heif: so the optional HEIC import in core/images.py resolves.
+    "ty>=0.0.105", "pillow-heif>=0.18",
 ]
 
 [build-system]
@@ -55,3 +58,6 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 110
 target-version = "py312"
+
+[tool.ty.src]
+exclude = ["harnesses"]   # local real-data scripts, untracked
