@@ -52,6 +52,15 @@ class WriteDone(Message):
         self.token = token
 
 
+class TaskEnded(Message):
+    """A task's thread is done with the index (returned, failed or was cancelled). Posted to the app,
+    which closes an index it has switched away from once the tasks that were using it have ended."""
+
+    def __init__(self, task_id: int):
+        super().__init__()
+        self.task_id = task_id
+
+
 class Tasks:
     """Mixin for an App, Screen or Widget: run a blocking call off the UI thread.
 
@@ -67,19 +76,19 @@ class Tasks:
         at a time: while another is running, this one is refused (the app says so) and False is
         returned. A write's worker belongs to the app, not to a screen: leaving the screen only
         cancels the run through its CancelToken, and the slot stays taken until the thread ends."""
-        if write is None:
-            self._task_worker(self, kind, request, fn, with_progress, None)
-            return True
         app = self.app
+        if write is None:
+            self._task_worker(app, self, kind, request, fn, with_progress, None, app.task_started())
+            return True
         token = app.begin_write(write)
         if token is None:
             return False
-        app._task_worker(self, kind, request, fn, with_progress, token)
+        app._task_worker(app, self, kind, request, fn, with_progress, token, app.task_started())
         return True
 
     @work(thread=True, exit_on_error=False)
-    def _task_worker(self, target, kind: str, request: int, fn: Callable, with_progress: bool,
-                     write_token: int | None):
+    def _task_worker(self, app, target, kind: str, request: int, fn: Callable, with_progress: bool,
+                     write_token: int | None, task_id: int):
         try:
             if with_progress:
                 result = fn(progress=lambda event: target.post_message(TaskProgress(kind, request, event)))
@@ -90,5 +99,6 @@ class Tasks:
         else:
             target.post_message(TaskFinished(kind, request, result))
         finally:
+            app.post_message(TaskEnded(task_id))
             if write_token is not None:
-                self.post_message(WriteDone(write_token))  # `self` is the app here
+                app.post_message(WriteDone(write_token))

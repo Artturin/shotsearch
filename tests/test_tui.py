@@ -795,6 +795,67 @@ def test_a_profile_cannot_be_switched_or_made_while_a_write_runs(indexed, stubs,
             core.close()
 
 
+def test_switching_profile_does_not_wait_for_a_model_load(indexed, pics, monkeypatch):
+    """A model load cannot be cancelled and takes seconds (minutes when downloaded). The profile switch
+    waited for every worker, so the profiles screen sat there without a word. Now it switches at once,
+    and the index it left is closed when the tasks that were using it have ended."""
+    import threading as _threading
+    import time
+
+    from conftest import StubEmbedder
+
+    from shotsearch.core import create_profile, resolve_profile
+
+    create_profile("work")
+    earlier = ShotSearch(models=Stubs().manager(), profile=resolve_profile("work"))
+    earlier.index(IndexOptions(paths=[pics]))  # with models of its own: the app's are not loaded yet
+    earlier.close()
+    opened = []
+
+    def open_profile(name, db=None):
+        core = ShotSearch(db, models=indexed.models, profile=resolve_profile(name))
+        opened.append(core)
+        return core
+
+    loading, release = _threading.Event(), _threading.Event()
+    original_init = StubEmbedder.__init__
+
+    def slow_init(self, *args, **kwargs):
+        loading.set()
+        release.wait(5)
+        original_init(self, *args, **kwargs)
+
+    async def scenario():
+        app = ShotSearchApp(indexed, open_profile=open_profile)
+        async with app.run_test(size=SIZE) as pilot:
+            assert await app.switch_profile("work")  # one the app opened itself, so it closes it again
+            work = app.core
+            closed = []
+            close = work.close
+            monkeypatch.setattr(work, "close", lambda: (closed.append(1), close()))
+            monkeypatch.setattr(StubEmbedder, "__init__", slow_init)
+            await pilot.press("slash")
+            app.main.query_one("#query", Input).value = "something red"
+            await pilot.press("enter")  # hybrid search: the first one loads the model
+            await until(pilot, loading.is_set)
+
+            start = time.monotonic()
+            assert await app.switch_profile(None)
+            assert time.monotonic() - start < 1
+            assert app.core.profile.is_default and not closed  # the load still runs for the work index
+
+            release.set()
+            await until(pilot, lambda: closed == [1])
+            assert await app.switch_profile("work")  # and the app carries on, with the model loaded
+            await search(pilot, "red", SearchMode.SEMANTIC)
+            assert "red1.png" in [Path(r.path).name for r in app.main.results.results]
+    try:
+        drive(scenario)
+    finally:
+        for core in opened:
+            core.close()
+
+
 def test_a_write_that_ends_after_its_screen_closed_still_refreshes_the_status(indexed, pics, stubs, monkeypatch):
     """Leaving the models screen cancels its run, which still writes the batch it is on. The
     screen is gone when the run ends, so the app refreshes the status line and the results."""

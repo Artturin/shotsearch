@@ -47,7 +47,7 @@ from shotsearch.tui.screens import (
     StatusBar,
     open_folder,
 )
-from shotsearch.tui.workers import ModelStatusChanged, TaskFailed, TaskFinished, Tasks, WriteDone
+from shotsearch.tui.workers import ModelStatusChanged, TaskEnded, TaskFailed, TaskFinished, Tasks, WriteDone
 
 ALL_CATEGORIES = ""  # the category filter's "no filter" value
 OpenProfile = Callable[[str | None], ShotSearch]
@@ -285,6 +285,10 @@ class ShotSearchApp(Tasks, App):
         self._unsubscribe: Callable[[], None] | None = None
         self.writing: str | None = None        # what the running write does ("indexing"), None: no write
         self._write_token = 0
+        self._task_count = 0
+        self._running_tasks: set[int] = set()  # started by run_task, thread not yet done
+        self._retiring: list[tuple[set[int], ShotSearch]] = []  # an index switched away from, closed once
+                                                                # the tasks that were running then have ended
 
     def get_default_screen(self) -> Screen:
         return MainScreen()
@@ -303,9 +307,10 @@ class ShotSearchApp(Tasks, App):
     def on_unmount(self):
         if self._unsubscribe is not None:
             self._unsubscribe()
-        for core in self._opened:
+        for core in (*self._opened, *(core for _, core in self._retiring)):
             core.close()
         self._opened.clear()
+        self._retiring.clear()
 
     def _on_model_status(self, status):
         self.post_message(ModelStatusChanged(status))
@@ -402,25 +407,45 @@ class ShotSearchApp(Tasks, App):
 
     # -- profiles ------------------------------------------------------------- #
 
+    def task_started(self) -> int:
+        """Tasks.run_task registers each task here, on this thread, before its worker starts."""
+        self._task_count += 1
+        self._running_tasks.add(self._task_count)
+        return self._task_count
+
+    def on_task_ended(self, message: TaskEnded):
+        self._running_tasks.discard(message.task_id)
+        for entry in list(self._retiring):
+            waiting, core = entry
+            waiting.discard(message.task_id)
+            if not waiting:
+                self._retiring.remove(entry)
+                core.close()
+
     async def switch_profile(self, name: str | None) -> bool:
-        """Put the app on another profile. Background work on the old index is waited for first."""
+        """Put the app on another profile at once. Work still running on the old index is not waited
+        for (a model load takes seconds, minutes when downloaded): its results are dropped by request
+        id, and the old index is closed once those tasks have ended. A task whose screen was closed
+        before its thread started never reports: that index is then closed when the app ends."""
         if self._open_profile is None:
             self.notify("Profiles cannot be switched in this session", severity="error", markup=False)
             return False
         if self.refuse_while_writing("switching profile"):
-            return False  # waiting here would leave the profiles screen stuck without a word
+            return False  # it would go on writing to the profile being left: finish or cancel it first
         try:
             core = self._open_profile(name)
         except ShotsearchError as e:
             self.notify(str(e), severity="error", markup=False)
             return False
         self._overview_request += 1
-        await self.workers.wait_for_complete()
         old, self.core = self.core, core
         self._opened.append(core)
         if old in self._opened:
             self._opened.remove(old)
-            old.close()
+            if self._running_tasks:
+                self._retiring.append((set(self._running_tasks), old))
+            else:
+                old.close()
         self.overview = None
         self.main.profile_changed()
         self._update_status()
