@@ -15,14 +15,20 @@ sort them into categories. Everything runs locally.
 Dependencies are managed with [uv](https://docs.astral.sh/uv/) (`pyproject.toml` + `uv.lock`).
 
 ```sh
-nix-shell                 # NixOS: provides uv, Python and native libs, then runs `uv sync`
+nix develop               # NixOS: provides uv, Python and native libs (also Qt's), then runs `uv sync`
 # elsewhere:
 uv sync                   # creates .venv; first run: also commit the generated uv.lock
 uv sync --extra heic      # optional HEIC/HEIF support
+uv sync --extra gui       # optional: the Qt GUI (PySide6-Essentials)
 uv run shotsearch --help
-uv run pytest             # tests (no models needed)
+uv run pytest             # tests (no models, network or display needed)
 uv tool install .         # optional: put `shotsearch` on your PATH
+uv tool install '.[gui]'  # ... or with the GUI
 ```
+
+A plain `uv sync` installs the `dev` group, which includes PySide6 and pytest-qt
+so the GUI tests run. `uv sync --no-dev` (or `uv tool install .`) gives the lean
+CLI without Qt.
 
 torch comes from PyTorch's CPU-only index (set in `pyproject.toml`), which
 avoids several GB of GPU libraries. A GPU build gains little for indexing: OCR
@@ -50,6 +56,8 @@ ss search -k 100 --json "error"    # more results, machine-readable (includes "s
 ss pick "error"                    # choose in fzf with image previews (chafa)
 ss show ~/Pictures/Screenshots/x.png
 ss stats --errors
+ss prune -n                        # index entries whose file is gone (index does this too)
+ss gui                             # the graphical interface, see below
 ```
 
 Re-running `index` is incremental:
@@ -79,10 +87,56 @@ The number shown next to a category is how clearly it won against the other
 categories (softmax, 0 to 1). `index` and `stats` warn when `categories.json`
 has changed since the images were labelled.
 
+## GUI
+
+```sh
+uv sync --extra gui
+ss gui                      # same --db / SHOTSEARCH_DB as the CLI
+```
+
+- Search field (Enter searches), mode (hybrid, text, description), category
+  filter and result limit; results as a thumbnail grid; a detail pane with a
+  larger preview, the OCR text, and buttons to copy the path or text and to open
+  the folder in the file manager. Double-click opens the image.
+- `Ctrl+F` focuses the search field, `Ctrl+I` opens the index panel, `Ctrl+C`
+  on a result copies its path.
+- Index panel: folder, dry run, progress with the current file, cancel, and a
+  summary. A cancelled run keeps what it had committed; run it again to continue.
+- File > Edit categories: change `categories.json`, preview the effect (a dry
+  run), then apply.
+- SigLIP is loaded on the first hybrid or description search and stays loaded;
+  the status bar shows its state (not loaded, loading, ready) and the index size.
+- Window size, splitter positions, search mode and recent folders are kept in
+  `~/.config/shotsearch/shotsearch.ini`.
+
+It runs natively on Wayland: with `WAYLAND_DISPLAY` set it asks Qt for
+`wayland;xcb` (Wayland first, X11/XWayland as the fallback). Set
+`QT_QPA_PLATFORM` yourself to override. Thumbnails are rendered for the output's
+scale factor, fractional ones included. The PySide6 wheel brings its own Qt; on
+NixOS the system libraries it links against come from the flake's dev shell.
+
+## Code layout
+
+```
+src/shotsearch/
+  core/   indexing, search, categories, models, SQLite. No printing, no argument
+          parsing, no UI imports: returns dataclasses, raises ShotsearchError
+          subclasses, reports progress through a callback, stops on a CancelToken.
+  cli/    the command line: arguments in, text out
+  gui/    the Qt 6 (PySide6) interface
+```
+
+Both frontends hold one `shotsearch.core.ShotSearch` and call the same methods.
+Every operation that changes something (`index`, `prune`, `recategorize`,
+writing categories) takes `dry_run` and then returns the same plan object
+without writing. Another frontend, such as a terminal UI, goes next to `cli/`
+and `gui/` and needs nothing changed in `core/`.
+
 ## Notes and limits (v1)
 
-- Search modes that use embeddings (the default and `-s`) load SigLIP each time,
-  which takes a few seconds. `-t` is instant.
+- On the command line, search modes that use embeddings (the default and `-s`)
+  load SigLIP on every run, which takes a few seconds. `-t` is instant. The GUI
+  loads it once and keeps it.
 - Embedding search always has a "closest" image, so it returns results even for
   nonsense queries. `--min-sim X` drops matches below a cosine similarity; there
   is no default because useful values depend on the query (good matches score
