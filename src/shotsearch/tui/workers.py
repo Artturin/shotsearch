@@ -43,6 +43,15 @@ class ModelStatusChanged(Message):
         self.status = status
 
 
+class WriteDone(Message):
+    """A write task's thread has ended (returned, failed or was cancelled): the app's write slot
+    `token` is free again. Posted to the app, which outlives the screen that started the write."""
+
+    def __init__(self, token: int):
+        super().__init__()
+        self.token = token
+
+
 class Tasks:
     """Mixin for an App, Screen or Widget: run a blocking call off the UI thread.
 
@@ -50,18 +59,36 @@ class Tasks:
     `on_task_finished` / `on_task_failed` / `on_task_progress` handle them.
     """
 
-    def run_task(self, kind: str, request: int, fn: Callable, *, with_progress: bool = False):
-        """Call `fn()` (or `fn(progress=...)`) in a thread worker; `kind` names the task for the handlers."""
-        self._task_worker(kind, request, fn, with_progress)
+    def run_task(self, kind: str, request: int, fn: Callable, *, with_progress: bool = False,
+                 write: str | None = None) -> bool:
+        """Call `fn()` (or `fn(progress=...)`) in a thread worker; `kind` names the task for the handlers.
+
+        A task that writes to the index names what it does in `write` ("indexing"). Writes run one
+        at a time: while another is running, this one is refused (the app says so) and False is
+        returned. A write's worker belongs to the app, not to a screen: leaving the screen only
+        cancels the run through its CancelToken, and the slot stays taken until the thread ends."""
+        if write is None:
+            self._task_worker(self, kind, request, fn, with_progress, None)
+            return True
+        app = self.app
+        token = app.begin_write(write)
+        if token is None:
+            return False
+        app._task_worker(self, kind, request, fn, with_progress, token)
+        return True
 
     @work(thread=True, exit_on_error=False)
-    def _task_worker(self, kind: str, request: int, fn: Callable, with_progress: bool):
+    def _task_worker(self, target, kind: str, request: int, fn: Callable, with_progress: bool,
+                     write_token: int | None):
         try:
             if with_progress:
-                result = fn(progress=lambda event: self.post_message(TaskProgress(kind, request, event)))
+                result = fn(progress=lambda event: target.post_message(TaskProgress(kind, request, event)))
             else:
                 result = fn()
         except Exception as e:  # noqa: BLE001 - reported to the UI thread, which decides
-            self.post_message(TaskFailed(kind, request, e))
+            target.post_message(TaskFailed(kind, request, e))
         else:
-            self.post_message(TaskFinished(kind, request, result))
+            target.post_message(TaskFinished(kind, request, result))
+        finally:
+            if write_token is not None:
+                self.post_message(WriteDone(write_token))  # `self` is the app here

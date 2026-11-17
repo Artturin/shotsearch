@@ -47,7 +47,7 @@ from shotsearch.tui.screens import (
     StatusBar,
     open_folder,
 )
-from shotsearch.tui.workers import ModelStatusChanged, TaskFailed, TaskFinished, Tasks
+from shotsearch.tui.workers import ModelStatusChanged, TaskFailed, TaskFinished, Tasks, WriteDone
 
 ALL_CATEGORIES = ""  # the category filter's "no filter" value
 OpenProfile = Callable[[str | None], ShotSearch]
@@ -268,6 +268,8 @@ class ShotSearchApp(Tasks, App):
         self._overview_request = 0
         self._model_status = core.models.status
         self._unsubscribe: Callable[[], None] | None = None
+        self.writing: str | None = None        # what the running write does ("indexing"), None: no write
+        self._write_token = 0
 
     def get_default_screen(self) -> Screen:
         return MainScreen()
@@ -311,7 +313,29 @@ class ShotSearchApp(Tasks, App):
         parts = [f"profile {self.core.profile.label}"] if not self.core.profile.is_default else []
         parts.append(stats_text(self.overview) if self.overview else "…")
         parts.append(model_status_text(self._model_status))
+        if self.writing:
+            parts.append(f"{self.writing}…")
         self.status_text = "  │  ".join(parts)
+
+    # -- writes ----------------------------------------------------------------- #
+
+    def begin_write(self, what: str) -> int | None:
+        """Take the write slot for `what` ("indexing") and return its token, or say why not and
+        return None. One write at a time: two writers would wait on each other's locks and fail
+        with "database is locked", or one would miss what the other wrote. Use Tasks.run_task(write=…)."""
+        if self.writing is not None:
+            self.notify(f"Wait until {self.writing} has finished (or cancel it) before {what}.",
+                        severity="warning", markup=False)
+            return None
+        self._write_token += 1
+        self.writing = what
+        self._update_status()
+        return self._write_token
+
+    def on_write_done(self, message: WriteDone):
+        if message.token == self._write_token:
+            self.writing = None
+            self._update_status()
 
     def on_task_finished(self, message: TaskFinished):
         if message.kind == "overview" and message.request == self._overview_request:

@@ -268,18 +268,21 @@ class IndexScreen(SubScreen):
         if not folder and not all_folders:
             summary.update("Choose a folder first.")
             return
-        self._keep_missing = self._switch("keep")
-        opts = IndexOptions(paths=[] if all_folders else [folder], keep_missing=self._keep_missing,
+        keep_missing = self._switch("keep")
+        opts = IndexOptions(paths=[] if all_folders else [folder], keep_missing=keep_missing,
                             retry_errors=self._switch("retry"), redo_ocr=self._switch("redo"))
+        dry_run, cancel = self._switch("dry"), CancelToken()
+        fn = functools.partial(run_index, self.core, opts, dry_run=dry_run,
+                               remember=self._switch("remember") and not all_folders, cancel=cancel)
+        if not self.run_task("index", self._run + 1, fn, with_progress=True,
+                             write=None if dry_run else "indexing"):
+            return
         self._run += 1
-        self._cancel = CancelToken()
+        self._cancel, self._keep_missing = cancel, keep_missing
         self._set_running(True)
         summary.update("")
         self.query_one("#bar", ProgressBar).update(total=None, progress=0)
         self.query_one("#current", Static).update("Scanning…")
-        self.run_task("index", self._run, functools.partial(
-            run_index, self.core, opts, dry_run=self._switch("dry"),
-            remember=self._switch("remember") and not all_folders, cancel=self._cancel), with_progress=True)
 
     def action_cancel(self):
         if self.indexing():
@@ -365,27 +368,30 @@ class CategoriesScreen(SubScreen):
     def on_mount(self):
         self.query_one("#categories", TextArea).focus()
 
-    def _start(self, kind: str, fn, message: str):
+    def _start(self, kind: str, fn, message: str, write: str | None = None) -> bool:
         if self.busy:
-            return
+            return False
         outcome = self.query_one("#outcome", Static)
         try:
             categories = categories_from_text(self.query_one("#categories", TextArea).text)
         except ValueError as e:
             outcome.update(str(e))
-            return
+            return False
+        if not self.run_task(kind, self._request + 1, functools.partial(fn, self.core, categories), write=write):
+            return False
         self._request += 1
         self.busy = True
         outcome.update(message)
-        self.run_task(kind, self._request, functools.partial(fn, self.core, categories))
+        return True
 
     def action_preview(self):
         self._start("preview", preview_categories, "Working out what would change…")
 
     def action_apply(self):
-        self._cancel = CancelToken()
-        self._start("apply", functools.partial(apply_categories, cancel=self._cancel),
-                    "Writing categories and re-labelling images…")
+        cancel = CancelToken()
+        if self._start("apply", functools.partial(apply_categories, cancel=cancel),
+                       "Writing categories and re-labelling images…", write="re-labelling images"):
+            self._cancel = cancel
 
     def on_unmount(self):
         if self._cancel is not None:
@@ -501,17 +507,19 @@ class ModelsScreen(SubScreen):
     def action_run(self):
         if self.busy or self.armed is None:
             return
-        what, self.armed = self.armed, None
+        what, cancel = self.armed, CancelToken()
+        if what == "reembed":
+            fn, doing = functools.partial(self.core.reembed, jobs=default_jobs(), cancel=cancel), "re-embedding"
+        else:
+            fn, doing = functools.partial(self.core.index, redo_ocr_options(), cancel=cancel), "redoing OCR text"
+        if not self.run_task(f"run-{what}", self._request + 1, fn, with_progress=True, write=doing):
+            return  # the preview stays armed: enter again once the other write is done
+        self.armed = None
         self._request += 1
         self.busy = True
-        self._cancel = CancelToken()
+        self._cancel = cancel
         self.query_one("#bar", ProgressBar).update(total=None, progress=0)
         self.query_one("#outcome", Static).update("Running…")
-        if what == "reembed":
-            fn = functools.partial(self.core.reembed, jobs=default_jobs(), cancel=self._cancel)
-        else:
-            fn = functools.partial(self.core.index, redo_ocr_options(), cancel=self._cancel)
-        self.run_task(f"run-{what}", self._request, fn, with_progress=True)
 
     def action_cancel(self):
         if self._cancel is not None:

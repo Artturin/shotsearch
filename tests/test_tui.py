@@ -574,6 +574,108 @@ def test_models_screen_redo_ocr_preview_then_run(indexed, pics, stubs):
     drive(scenario)
 
 
+def test_a_write_left_running_blocks_other_writes_until_it_ends(indexed, stubs, tmp_path, monkeypatch):
+    """Leaving the models screen only cancels its re-embed, which finishes its current batch first.
+    An index run started meanwhile is refused (two writers would fail on each other's locks)."""
+    import threading as _threading
+
+    from conftest import StubEmbedder
+    from textual.widgets import Input
+
+    from shotsearch.core import Settings
+
+    started, release = _threading.Event(), _threading.Event()
+    original = StubEmbedder.images
+
+    def gated(self, images):
+        started.set()
+        release.wait(10)
+        return original(self, images)
+
+    monkeypatch.setattr(StubEmbedder, "images", gated)
+    folder = tmp_path / "new"
+    make_image(folder / "new.png", "red", (13, 7))  # not a copy of one of the five
+    indexed.write_settings(Settings(embedding_model="stub/model-v2"))
+
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            screen = await open_screen(pilot, "m", "ModelsScreen")
+            await pilot.press("r")
+            await until(pilot, lambda: screen.armed == "reembed")
+            await pilot.press("enter")
+            await until(pilot, started.is_set)
+            assert app.writing == "re-embedding" and app.status_text.endswith("re-embedding…")
+            await pilot.press("escape")  # cancels the run, which keeps going until its batch is done
+            await until(pilot, lambda: app.screen is app.main)
+            assert app.writing == "re-embedding"
+
+            screen = await open_screen(pilot, "i", "IndexScreen")
+            screen.query_one("#folder", Input).value = str(folder)
+            await pilot.press("enter")
+            assert notes(app)[-1] == ("Wait until re-embedding has finished (or cancel it) before indexing.",
+                                      "warning")
+            assert not screen.indexing() and not screen.query_one("#start").disabled
+            assert static_text(screen, "#current") == ""
+
+            release.set()
+            await until(pilot, lambda: app.writing is None)
+            assert "re-embedding" not in app.status_text
+            assert indexed.stats().total == 5  # the refused run wrote nothing
+
+            await pilot.press("enter")  # the slot is free again
+            await until(pilot, lambda: screen.report is not None)
+            assert screen.report.analysed == 1 and indexed.stats().total == 6
+    drive(scenario)
+
+
+def test_categories_cannot_be_applied_while_an_index_run_goes_on(indexed, pics, stubs):
+    import threading as _threading
+
+    from textual.widgets import TextArea
+
+    from shotsearch.core import Settings
+
+    started, release = _threading.Event(), _threading.Event()
+
+    def slow_ocr(self, image):
+        started.set()
+        release.wait(10)
+        return "text", 0.9
+
+    async def scenario():
+        indexed.write_settings(Settings(ocr={"Rec.lang_type": "korean"}, folders=(str(pics),)))
+        original = indexed.categories_path.read_text()
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            screen = await open_screen(pilot, "m", "ModelsScreen")
+            await pilot.press("o")
+            await until(pilot, lambda: screen.armed == "ocr")
+            stubs.ocr.__class__ = type("SlowOCR", (type(stubs.ocr),), {"__call__": slow_ocr})
+            await pilot.press("enter")  # redo OCR text: an index run of the profile's folders
+            await until(pilot, started.is_set)
+            await pilot.press("escape")
+            await until(pilot, lambda: app.screen is app.main)
+            assert app.status_text.endswith("redoing OCR text…")
+
+            screen = await open_screen(pilot, "c", "CategoriesScreen")
+            screen.query_one("#categories", TextArea).load_text("warm: a red picture\ncool: a blue picture")
+            await pilot.press("ctrl+s")
+            assert notes(app)[-1] == (
+                "Wait until redoing OCR text has finished (or cancel it) before re-labelling images.", "warning")
+            assert not screen.busy and static_text(screen, "#outcome") == ""
+            await pilot.press("ctrl+p")  # a preview writes nothing: not held up
+            await until(pilot, lambda: "would change category" in static_text(screen, "#outcome"))
+
+            release.set()
+            await until(pilot, lambda: app.writing is None)
+            assert indexed.categories_path.read_text() == original
+            await pilot.press("ctrl+s")
+            await until(pilot, lambda: "changed category" in static_text(screen, "#outcome"))
+            assert "warm" in indexed.categories()
+    drive(scenario)
+
+
 def test_redo_ocr_says_everything_it_will_do_and_removes_nothing(indexed, pics, stubs):
     """Before the fix the preview counted new files as "analysed again" and the run, a normal index
     run, also deleted the entries of files that were gone, which the preview never mentioned."""
