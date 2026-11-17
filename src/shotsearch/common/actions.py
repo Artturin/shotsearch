@@ -76,18 +76,35 @@ class SettingsOutcome:
     pending: Pending               # what in the index lags behind these settings
 
 
+def _settings_index(core: ShotSearch, settings: Settings, diff: SettingsDiff) -> ShotSearch:
+    """The index these settings are for. When they change "db", that is the file the frontend reopens
+    the profile on afterwards, not the one open now: a model change applies there. Close it if new."""
+    return core.on_index(core.configured_db(settings)) if "db" in diff.changed else core
+
+
 def preview_settings(core: ShotSearch, settings: Settings) -> SettingsOutcome:
     """Dry run of everything Apply would do; writes nothing. Runs on a reader thread."""
     diff = core.write_settings(settings, dry_run=True)
-    reembed = core.reembed(settings.embedding_model, dry_run=True) if settings.embedding_model else None
-    return SettingsOutcome(diff, reembed, core.pending(settings=settings))
+    target = _settings_index(core, settings, diff)
+    try:
+        reembed = target.reembed(settings.embedding_model, dry_run=True) if settings.embedding_model else None
+        return SettingsOutcome(diff, reembed, target.pending(settings=settings))
+    finally:
+        if target is not core:
+            target.close()
 
 
 def apply_settings(core: ShotSearch, settings: Settings, cancel: CancelToken, progress=None) -> SettingsOutcome:
-    """Write config.json, switch the device, and re-embed if the model changed. Runs on the writer thread."""
+    """Write config.json, switch the device, and re-embed if the model changed (in the index file the
+    settings name). Runs on the writer thread."""
     diff = core.write_settings(settings)
     core.models.set_device(settings.device)
-    reembed = None
-    if settings.embedding_model:
-        reembed = core.reembed(settings.embedding_model, jobs=default_jobs(), progress=progress, cancel=cancel)
-    return SettingsOutcome(diff, reembed, core.pending())
+    target = _settings_index(core, settings, diff)
+    try:
+        reembed = None
+        if settings.embedding_model:
+            reembed = target.reembed(settings.embedding_model, jobs=default_jobs(), progress=progress, cancel=cancel)
+        return SettingsOutcome(diff, reembed, target.pending())
+    finally:
+        if target is not core:
+            target.close()

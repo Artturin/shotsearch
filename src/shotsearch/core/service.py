@@ -1,6 +1,7 @@
 """`ShotSearch`: the one object a frontend holds. Everything a UI can do goes through it."""
 from __future__ import annotations
 
+import copy
 import os
 from pathlib import Path
 
@@ -77,12 +78,26 @@ class ShotSearch:
         self._vectors = search.VectorCache()  # the embeddings, kept between description searches
 
     def _configured_db(self) -> Path:
+        return self.configured_db()
+
+    def configured_db(self, settings: Settings | None = None) -> Path:
+        """The index file the profile opens with these settings (default: its config.json): for the
+        default profile $SHOTSEARCH_DB, else "db", else the profile's standard location. Not an
+        explicit `db_path` this one was opened with."""
         if self.profile.is_default and os.environ.get("SHOTSEARCH_DB"):
             return Path(os.environ["SHOTSEARCH_DB"])
-        configured = self.settings().db  # raises SettingsError for an unusable config.json
+        configured = (settings or self.settings()).db  # raises SettingsError for an unusable config.json
         if configured:
             return _settings.resolve_path(configured, self._settings_path.parent)
         return self.profile.standard_db
+
+    def on_index(self, db_path: Path) -> ShotSearch:
+        """The same profile, settings and categories files and models, on another index file.
+        Close it when done."""
+        other = copy.copy(self)
+        other.db = Database(Path(db_path))
+        other._vectors = search.VectorCache()
+        return other
 
     @property
     def db_path(self) -> Path:

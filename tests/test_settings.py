@@ -108,6 +108,34 @@ def test_remembering_a_folder_typed_another_way_adds_it_once(app, pics, tmp_path
     assert app.settings().folders == (str(pics.resolve()), str((pics / "sub").resolve()))
 
 
+def test_changing_the_index_file_and_the_model_together_reembeds_the_new_file(app, pics, stubs, tmp_path):
+    """One Apply in the settings dialog that sets both "db" and the model: the window then reopens on
+    the new file, so that is the index to switch to the new model, not the one being left."""
+    from shotsearch.common.actions import apply_settings, preview_settings
+    from shotsearch.core import IndexOptions, ShotSearch
+
+    app.index(IndexOptions(paths=[pics / "sub"], jobs=1))  # the old file: 1 image
+    new_db = tmp_path / "elsewhere" / "index.db"
+    other = ShotSearch(new_db, models=stubs.manager(), categories_path=app.categories_path)
+    other.index(IndexOptions(paths=[pics], jobs=1))  # the new file: 5 images
+    other.close()
+    wanted = Settings(db=str(new_db), embedding_model=V2)
+
+    preview = preview_settings(app, wanted)
+    assert preview.reembed.needed and preview.reembed.to_embed == 5
+    assert preview.pending.index_model == DEFAULT_MODEL and app.settings().db is None  # nothing written
+
+    outcome = apply_settings(app, wanted, CancelToken())
+    assert outcome.reembed.applied and outcome.reembed.model_to == V2 and not outcome.pending.model_change
+    assert app.stats().model == DEFAULT_MODEL  # the file being left is as it was
+    reopened = ShotSearch(models=stubs.manager(), settings_path=app.settings_path,
+                          categories_path=app.categories_path)  # as the window reopens it
+    try:
+        assert reopened.db_path == new_db and reopened.stats().model == V2
+    finally:
+        reopened.close()
+
+
 # --------------------------------------------------------------------------- #
 # embedding model
 # --------------------------------------------------------------------------- #
