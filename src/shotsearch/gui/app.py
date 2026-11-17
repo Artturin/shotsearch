@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QLoggingCategory, QSettings
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
-from shotsearch.core import ModelManager, ShotSearch, ShotsearchError
+from shotsearch.core import ModelManager, ShotSearch, ShotsearchError, list_profiles, resolve_profile
 from shotsearch.gui.main_window import MainWindow
 
 APP_NAME = "shotsearch"
@@ -36,8 +36,18 @@ def quiet_known_qt_noise():
     QLoggingCategory.setFilterRules("qt.qpa.wayland.textinput.warning=false")
 
 
-def run(db_path: Path | None = None, device: str | None = None, argv: list[str] | None = None) -> int:
-    """`device` overrides config.json for this run."""
+def starting_profile(requested: str | None, settings: QSettings) -> str | None:
+    """Which profile to open: the one asked for (flag or SHOTSEARCH_PROFILE), else the one used
+    last in the GUI if it still exists, else the default."""
+    if requested:
+        return requested
+    last = settings.value("profile/last")
+    return last if isinstance(last, str) and last in list_profiles() else None
+
+
+def run(db_path: Path | None = None, device: str | None = None, argv: list[str] | None = None,
+        profile: str | None = None) -> int:
+    """`device` overrides config.json, `db_path` the profile's index, for this run."""
     configure_platform()
     quiet_known_qt_noise()
     app = QApplication(argv if argv is not None else sys.argv[:1])
@@ -47,12 +57,19 @@ def run(db_path: Path | None = None, device: str | None = None, argv: list[str] 
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C in the terminal ends the app
 
-    core = ShotSearch(db_path, models=ModelManager())
+    models = ModelManager()  # shared by every profile the window opens: models stay loaded across a switch
+
+    def open_profile(name: str | None, db: Path | None = None) -> ShotSearch:
+        core = ShotSearch(db, models=models, profile=resolve_profile(name))
+        models.set_device(device or core.settings().device)
+        return core
+
     try:
-        core.models.set_device(device or core.settings().device)
-    except ShotsearchError:  # an unusable config.json: the settings dialog says so; start with "auto"
-        core.models.set_device(device or "auto")
-    window = MainWindow(core)
+        core = open_profile(starting_profile(profile, QSettings()), db_path)
+    except ShotsearchError as e:  # an unknown profile, or a config.json that cannot be read
+        QMessageBox.critical(None, APP_NAME, str(e))
+        return 1
+    window = MainWindow(core, open_profile=open_profile)
     window.show()
     try:
         return app.exec()

@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import functools
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QModelIndex, QSettings, QSize, Qt, QUrl, Slot
-from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QGuiApplication, QKeySequence
-from PySide6.QtWidgets import QDockWidget, QLabel, QMainWindow, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QDesktopServices, QGuiApplication, QKeySequence
+from PySide6.QtWidgets import QDockWidget, QInputDialog, QLabel, QMainWindow, QSplitter, QVBoxLayout, QWidget
 
 from shotsearch.core import (
+    DEFAULT_PROFILE,
     EmptyQueryError,
     IndexReport,
     ModelState,
@@ -21,6 +23,8 @@ from shotsearch.core import (
     ShotSearch,
     ShotsearchError,
     Stats,
+    create_profile,
+    list_profiles,
 )
 from shotsearch.gui.categories_dialog import CategoriesDialog, CategoriesOutcome
 from shotsearch.gui.detail_pane import DetailPane
@@ -41,6 +45,7 @@ class Overview:
     categories: list[str]
     stale: bool                     # categories.json changed since the images were labelled
     pending: Pending | None = None  # what lags behind config.json; None if that could not be read
+    folders: list[str] = field(default_factory=list)  # the profile's "folders"
     problem: str = ""               # e.g. an unreadable categories.json or config.json
 
 
@@ -53,10 +58,19 @@ def load_overview(core: ShotSearch) -> Overview:
         problems.append(str(e))
     try:
         overview.pending = core.pending()
+        overview.folders = [str(f) for f in core.folders()]
     except ShotsearchError as e:
         problems.append(str(e))
     overview.problem = "\n".join(problems)
     return overview
+
+
+def window_title(core: ShotSearch) -> str:
+    profile = "" if core.profile.is_default else f"{core.profile.label}: "
+    return f"shotsearch — {profile}{core.db_path}"
+
+
+OpenProfile = Callable[[str | None], ShotSearch]
 
 
 def model_status_text(status: ModelStatus) -> str:
@@ -70,18 +84,22 @@ def model_status_text(status: ModelStatus) -> str:
 
 
 class MainWindow(QMainWindow):
-    """Owns the widgets, the thread pools and the settings. The `ShotSearch` is the caller's."""
+    """Owns the widgets, the thread pools and the settings. The `ShotSearch` it is given is the
+    caller's; the ones it opens itself when switching profile (through `open_profile`) it closes."""
 
-    def __init__(self, core: ShotSearch, settings: QSettings | None = None, parent: QWidget | None = None):
+    def __init__(self, core: ShotSearch, settings: QSettings | None = None, parent: QWidget | None = None, *,
+                 open_profile: OpenProfile | None = None):
         super().__init__(parent)
         self._core = core
+        self._open_profile = open_profile
+        self._opened: list[ShotSearch] = []  # cores this window opened, to close
         self._settings = settings if settings is not None else QSettings()
         self._search_request = 0    # newest search; results of older ones are dropped
         self._overview_request = 0
         self._categories_dialog: CategoriesDialog | None = None
         self._settings_dialog: SettingsDialog | None = None
         self._index_model: str | None = None  # from the last overview
-        self.setWindowTitle(f"shotsearch — {core.db_path}")
+        self.setWindowTitle(window_title(core))
         self.resize(1200, 760)
 
         self.runner = TaskRunner(self)
@@ -188,6 +206,16 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(self.open_folder_action)
         view_menu = self.menuBar().addMenu("&View")
         view_menu.addAction(self.index_dock.toggleViewAction())
+        # filled each time it opens: profiles can be created outside the window too
+        self.profile_menu = self.menuBar().addMenu("&Profile")
+        self.profile_group = QActionGroup(self)
+        self.profile_group.setExclusive(True)
+        self.new_profile_action = QAction("&New profile…", self)
+        self.new_profile_action.triggered.connect(self.on_new_profile_triggered)
+        self.profile_menu.aboutToShow.connect(self.on_profile_menu_about_to_show)
+        self.profile_group.triggered.connect(self.on_profile_chosen)
+        self.profile_menu.setEnabled(self._open_profile is not None)
+        self.on_profile_menu_about_to_show()
 
     # -- settings ------------------------------------------------------------- #
 
@@ -199,15 +227,23 @@ class MainWindow(QMainWindow):
             value = s.value(key)
             if isinstance(value, QByteArray) and not value.isEmpty():
                 restore(value)
-        folders = s.value("index/folders", [])
-        if isinstance(folders, str):  # QSettings returns a one-element list as a plain string
-            folders = [folders]
-        self.index_panel.set_recent_folders([f for f in folders or [] if isinstance(f, str) and f])
+        self._restore_recent_folders()
         try:
             self.search_bar.set_mode(SearchMode(s.value("search/mode", SearchMode.HYBRID.value)))
             self.search_bar.limit_spin.setValue(int(s.value("search/limit", self.search_bar.limit_spin.value())))
         except (TypeError, ValueError):
             pass  # a settings file from somewhere else: keep the defaults
+
+    def _folders_key(self) -> str:
+        """Recent folders are kept per profile; the default profile keeps the key it always had."""
+        profile = self._core.profile
+        return "index/folders" if profile.is_default else f"profiles/{profile.label}/folders"
+
+    def _restore_recent_folders(self):
+        folders = self._settings.value(self._folders_key(), [])
+        if isinstance(folders, str):  # QSettings returns a one-element list as a plain string
+            folders = [folders]
+        self.index_panel.set_recent_folders([f for f in folders or [] if isinstance(f, str) and f])
 
     def _save_settings(self):
         s = self._settings
@@ -215,10 +251,92 @@ class MainWindow(QMainWindow):
         s.setValue("window/state", self.saveState())
         s.setValue("window/splitter", self.splitter.saveState())
         s.setValue("window/detailSplitter", self.detail_pane.splitter.saveState())
-        s.setValue("index/folders", self.index_panel.recent_folders())
+        s.setValue(self._folders_key(), self.index_panel.recent_folders())
+        s.setValue("profile/last", self._core.profile.label)
         s.setValue("search/mode", self.search_bar.mode().value)
         s.setValue("search/limit", self.search_bar.limit_spin.value())
         s.sync()
+
+    # -- profiles ------------------------------------------------------------- #
+
+    @property
+    def core(self) -> ShotSearch:
+        """The index the window is on right now."""
+        return self._core
+
+    def switch_profile(self, name: str | None) -> bool:
+        """Put the window on another profile (or reopen the current one, after its index file
+        was changed). Running work is cancelled and waited for first. False if it cannot be opened."""
+        if self._open_profile is None:
+            return False
+        try:
+            core = self._open_profile(name)
+        except ShotsearchError as e:
+            self.statusBar().showMessage(str(e))
+            return False
+        self._settings.setValue(self._folders_key(), self.index_panel.recent_folders())
+        # stop everything that still uses the old index; results that arrive later are stale
+        self._search_request += 1
+        self._overview_request += 1
+        for dialog in (self._categories_dialog, self._settings_dialog):
+            if dialog is not None:
+                dialog.cancel()
+                dialog.deleteLater()
+        self._categories_dialog = self._settings_dialog = None
+        self.index_panel.cancel()
+        self.runner.drain()
+
+        old, self._core = self._core, core
+        self._opened.append(core)
+        if old in self._opened:
+            self._opened.remove(old)
+            old.close()
+        self.detail_pane.set_core(core)
+        self.index_panel.set_core(core)
+        self.results_model.set_results([])
+        self.thumbnails.invalidate()
+        self.search_bar.set_categories([])
+        self._index_model = None
+        self.stats_label.clear()
+        self.setWindowTitle(window_title(core))
+        self._restore_recent_folders()
+        self._settings.setValue("profile/last", core.profile.label)
+        self.statusBar().showMessage(f"Profile: {core.profile.label}", 3000)
+        self.refresh_overview()
+        return True
+
+    @Slot()
+    def on_profile_menu_about_to_show(self):
+        for action in self.profile_group.actions():
+            self.profile_group.removeAction(action)
+            action.deleteLater()
+        self.profile_menu.clear()
+        for name in (DEFAULT_PROFILE, *list_profiles()):
+            action = QAction(name, self.profile_group)
+            action.setCheckable(True)
+            action.setChecked(name == self._core.profile.label)
+            self.profile_menu.addAction(action)
+        self.profile_menu.addSeparator()
+        self.profile_menu.addAction(self.new_profile_action)
+
+    @Slot(QAction)
+    def on_profile_chosen(self, action: QAction):
+        if action.text() != self._core.profile.label:
+            self.switch_profile(action.text())
+        self.on_profile_menu_about_to_show()  # the check mark follows what is actually open
+
+    @Slot()
+    def on_new_profile_triggered(self):
+        name, ok = QInputDialog.getText(self, "New profile", "Name (letters, digits, '.', '_' and '-'):")
+        if not ok or not name.strip():
+            return
+        try:
+            create_profile(name.strip())
+        except ShotsearchError as e:
+            self.statusBar().showMessage(str(e))
+            return
+        self.switch_profile(name.strip())
+        self.on_profile_menu_about_to_show()
 
     # -- background requests -------------------------------------------------- #
 
@@ -342,6 +460,9 @@ class MainWindow(QMainWindow):
 
     @Slot(object)
     def on_settings_applied(self, outcome: SettingsOutcome):
+        if "db" in outcome.diff.changed and not outcome.diff.dry_run and self._open_profile is not None:
+            self.switch_profile(self._core.profile.name)  # the index file changed: reopen on the new one
+            return
         self.refresh_overview()
         if outcome.reembed is not None and outcome.reembed.applied and self.search_bar.has_query():
             self.search_bar.request_search()  # the results as the new model ranks them
@@ -367,6 +488,7 @@ class MainWindow(QMainWindow):
         self.stats_label.setText(text)
         self.stats_label.setToolTip(overview.problem or f"{st.db_path}\nmodel: {st.model or '-'}")
         self.search_bar.set_categories(overview.categories)
+        self.index_panel.set_profile_folders(overview.folders)
 
     @Slot(int, object)
     def on_overview_failed(self, request: int, error: Exception):
@@ -398,5 +520,8 @@ class MainWindow(QMainWindow):
         self.hide()  # the wait below can take a moment (an OCR batch, a model load): don't look hung
         self.runner.shutdown()
         self.model_bridge.stop()
+        for core in self._opened:
+            core.close()
+        self._opened.clear()
         event.accept()
         super().closeEvent(event)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import functools
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, Slot
@@ -24,6 +25,19 @@ from shotsearch.core import CancelToken, IndexOptions, IndexReport, ProgressEven
 from shotsearch.gui.workers import Task, TaskRunner
 
 MAX_RECENT_FOLDERS = 10
+
+
+def run_index(core: ShotSearch, opts: IndexOptions, *, dry_run: bool, remember: bool, cancel: CancelToken,
+              progress=None) -> IndexReport:
+    """Index, then (if asked, and the run was a real one) add the folder to the profile's "folders".
+    Runs on the writer thread."""
+    report = core.index(opts, dry_run=dry_run, progress=progress, cancel=cancel)
+    if remember and not dry_run and report.plan is not None and opts.paths:
+        settings = core.settings()
+        new = [str(p) for p in opts.paths if str(p) not in settings.folders]
+        if new:
+            core.write_settings(replace(settings, folders=(*settings.folders, *new)))
+    return report
 
 
 def summarize(report: IndexReport, keep_missing: bool) -> str:
@@ -84,6 +98,12 @@ class IndexPanel(QWidget):
         self.retry_errors_check.setToolTip("Analyse images again that failed in an earlier run")
         self.redo_ocr_check = QCheckBox("Redo &text with the current OCR settings", self)
         self.redo_ocr_check.setToolTip("Analyse images again whose text came from other OCR settings")
+        self.all_folders_check = QCheckBox("&All of this profile's folders", self)
+        self.all_folders_check.setToolTip("Index every folder listed for this profile (Settings > Locations)")
+        self.all_folders_check.setEnabled(False)
+        self.remember_check = QCheckBox("Re&member this folder in the profile", self)
+        self.remember_check.setToolTip("Add the folder to this profile's folders after indexing it")
+        self._profile_folders: list[str] = []
 
         self.start_button = QPushButton("&Start", self)
         self.cancel_button = QPushButton("&Cancel", self)
@@ -103,11 +123,13 @@ class IndexPanel(QWidget):
         folder_row.addWidget(QLabel("Folder", self))
         folder_row.addWidget(self.folder_combo, 1)
         folder_row.addWidget(self.browse_button)
-        options_row = QGridLayout()  # two rows of options, so the panel stays narrow enough to tile
+        options_row = QGridLayout()  # options in two columns, so the panel stays narrow enough to tile
         options_row.addWidget(self.dry_run_check, 0, 0)
         options_row.addWidget(self.keep_missing_check, 1, 0)
         options_row.addWidget(self.retry_errors_check, 0, 1)
         options_row.addWidget(self.redo_ocr_check, 1, 1)
+        options_row.addWidget(self.all_folders_check, 2, 0)
+        options_row.addWidget(self.remember_check, 2, 1)
         options_row.setColumnStretch(2, 1)
         options_row.addWidget(self.start_button, 0, 3)
         options_row.addWidget(self.cancel_button, 0, 4)
@@ -124,11 +146,35 @@ class IndexPanel(QWidget):
         self.start_button.clicked.connect(self.on_start_clicked)
         self.cancel_button.clicked.connect(self.on_cancel_clicked)
         self.folder_combo.lineEdit().returnPressed.connect(self.on_start_clicked)
+        self.all_folders_check.toggled.connect(self.on_all_folders_toggled)
 
     # -- state ---------------------------------------------------------------- #
 
     def is_running(self) -> bool:
         return self._cancel is not None
+
+    def set_core(self, core: ShotSearch):
+        """Index into another profile from now on. A run still in flight is cancelled and its
+        result ignored; the caller waits for the workers."""
+        self.cancel()
+        self._core = core
+        self._run += 1
+        self._cancel = None
+        self._set_running(False)
+        self.progress_bar.setRange(0, 1)
+        self.progress_bar.setValue(0)
+        self._show_file("")
+        self.summary_edit.clear()
+        self.set_profile_folders([])
+
+    def set_profile_folders(self, folders: list[str]):
+        """The folders the profile lists in its config.json (the window passes them on from its overview)."""
+        self._profile_folders = list(folders)
+        self.all_folders_check.setText(f"&All of this profile's folders ({len(folders)})" if folders
+                                       else "&All of this profile's folders")
+        if not folders:
+            self.all_folders_check.setChecked(False)
+        self._set_running(self.is_running())  # refresh what is enabled
 
     def folder(self) -> str:
         return self.folder_combo.currentText().strip()
@@ -159,9 +205,12 @@ class IndexPanel(QWidget):
     def _set_running(self, running: bool):
         self.start_button.setEnabled(not running)
         self.cancel_button.setEnabled(running)
-        for widget in (self.folder_combo, self.browse_button, self.dry_run_check, self.keep_missing_check,
-                       self.retry_errors_check, self.redo_ocr_check):
+        for widget in (self.dry_run_check, self.keep_missing_check, self.retry_errors_check, self.redo_ocr_check):
             widget.setEnabled(not running)
+        all_folders = self.all_folders_check.isChecked()
+        self.all_folders_check.setEnabled(not running and bool(self._profile_folders))
+        for widget in (self.folder_combo, self.browse_button, self.remember_check):
+            widget.setEnabled(not running and not all_folders)
 
     def _show_file(self, text: str):
         self._current_file = text
@@ -186,12 +235,14 @@ class IndexPanel(QWidget):
     def on_start_clicked(self):
         if self.is_running():
             return
+        all_folders = self.all_folders_check.isChecked() and bool(self._profile_folders)
         folder = self.folder()
-        if not folder:
+        if not folder and not all_folders:
             self.summary_edit.setPlainText("Choose a folder first.")
             return
         self._keep_missing = self.keep_missing_check.isChecked()
-        opts = IndexOptions(paths=[folder], keep_missing=self._keep_missing,
+        # no paths: the core goes through the profile's own folders
+        opts = IndexOptions(paths=[] if all_folders else [folder], keep_missing=self._keep_missing,
                             retry_errors=self.retry_errors_check.isChecked(),
                             redo_ocr=self.redo_ocr_check.isChecked())
         self._run += 1
@@ -200,14 +251,19 @@ class IndexPanel(QWidget):
         self.summary_edit.clear()
         self.progress_bar.setRange(0, 0)  # busy until the first progress event says how much there is
         self._show_file("Scanning…")
-        task = Task(self._run, functools.partial(self._core.index, opts, dry_run=self.dry_run_check.isChecked(),
-                                                 cancel=self._cancel), with_progress=True)
+        task = Task(self._run, functools.partial(
+            run_index, self._core, opts, dry_run=self.dry_run_check.isChecked(),
+            remember=self.remember_check.isChecked() and not all_folders, cancel=self._cancel), with_progress=True)
         task.signals.progress.connect(self.on_progress)
         task.signals.finished.connect(self.on_finished)
         task.signals.failed.connect(self.on_failed)
         if not self._runner.submit(task, self._runner.write_pool):  # the window is closing
             self._cancel = None
             self._set_running(False)
+
+    @Slot(bool)
+    def on_all_folders_toggled(self, _checked: bool):
+        self._set_running(self.is_running())
 
     @Slot()
     def on_cancel_clicked(self):
@@ -247,7 +303,7 @@ class IndexPanel(QWidget):
         if run != self._run:
             return
         self._finish(summarize(report, self._keep_missing), complete=not report.cancelled)
-        if report.plan is not None and not report.dry_run:
+        if report.plan is not None and not report.dry_run and self.folder() and not self.all_folders_check.isChecked():
             self._remember_folder(self.folder())
         self.finished.emit(report)
 

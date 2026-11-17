@@ -1,23 +1,28 @@
-"""Edit config.json: embedding model, device and OCR model. Preview is a dry run; Apply writes
-the file and, if the embedding model changed, re-embeds the index."""
+"""Edit the profile's config.json: embedding model, device, OCR model, and where the index and the
+picture folders are. Preview is a dry run; Apply writes the file and, if the embedding model
+changed, re-embeds the index."""
 from __future__ import annotations
 
 import functools
 import json
 from dataclasses import dataclass
 
-from PySide6.QtCore import Signal, Slot
+from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -76,6 +81,9 @@ def describe(outcome: SettingsOutcome) -> str:
         lines.append(f"  {key}: {_show(old)}  ->  {_show(new)}")
     if not diff.changed:
         lines.append("The settings themselves are unchanged.")
+    if "db" in diff.changed:
+        lines.append("The profile " + ("would be" if dry else "is") + " reopened on that index file. "
+                     "The old file stays where it is; nothing is copied.")
 
     if reembed is not None and reembed.needed:
         if dry:
@@ -107,7 +115,7 @@ def describe(outcome: SettingsOutcome) -> str:
 def _show(value) -> str:
     if value is None:
         return "(not set)"
-    return json.dumps(value, ensure_ascii=False) if isinstance(value, dict) else str(value)
+    return json.dumps(value, ensure_ascii=False) if isinstance(value, dict | list) else str(value)
 
 
 class SettingsDialog(QDialog):
@@ -123,7 +131,7 @@ class SettingsDialog(QDialog):
         self._cancel: CancelToken | None = None
         self._ocr_choices: list[OcrModelChoice] = available_ocr_models()
         self.setWindowTitle("Settings")
-        self.resize(720, 620)
+        self.resize(720, 660)
 
         # -- embedding model and device -------------------------------------------
         self.model_combo = QComboBox(self)
@@ -158,6 +166,38 @@ class SettingsDialog(QDialog):
         for version in dict.fromkeys(choice.version for choice in self._ocr_choices):
             self.ocr_version_combo.addItem(version, version)
 
+        # -- locations ------------------------------------------------------------
+        self.db_edit = QLineEdit(self)
+        self.db_edit.setPlaceholderText("Not set: the profile's standard location")
+        self.db_edit.setToolTip("Where this profile's index file is. Changing it reopens the profile on that file; "
+                                "the old file is left where it is.")
+        self.db_browse_button = QPushButton("&Browse…", self)
+        db_row = QHBoxLayout()
+        db_row.addWidget(self.db_edit, 1)
+        db_row.addWidget(self.db_browse_button)
+        self.folders_list = QListWidget(self)
+        self.folders_list.setToolTip("The picture folders that “All of this profile's folders” indexes")
+        self.add_folder_button = QPushButton("&Add folder…", self)
+        self.remove_folder_button = QPushButton("&Remove", self)
+        folder_buttons = QHBoxLayout()
+        folder_buttons.addWidget(self.add_folder_button)
+        folder_buttons.addWidget(self.remove_folder_button)
+        folder_buttons.addStretch(1)
+        locations = QWidget(self)
+        locations_form = QFormLayout(locations)
+        locations_form.addRow("&Index file", db_row)
+        locations_form.addRow("&Folders", self.folders_list)
+        locations_form.addRow("", folder_buttons)
+
+        models_page = QWidget(self)
+        models_layout = QVBoxLayout(models_page)
+        models_layout.addWidget(models_box)
+        models_layout.addWidget(ocr_box)
+        models_layout.addStretch(1)
+        self.tabs = QTabWidget(self)
+        self.tabs.addTab(models_page, "&Models")
+        self.tabs.addTab(locations, "&Locations")
+
         # -- result and buttons ---------------------------------------------------
         self.preview_edit = QPlainTextEdit(self)
         self.preview_edit.setReadOnly(True)
@@ -174,8 +214,7 @@ class SettingsDialog(QDialog):
         self.button_box.addButton(self.cancel_button, QDialogButtonBox.ButtonRole.ActionRole)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(models_box)
-        layout.addWidget(ocr_box)
+        layout.addWidget(self.tabs)
         layout.addWidget(self.preview_edit, 1)
         layout.addWidget(self.progress_bar)
         layout.addWidget(self.button_box)
@@ -185,6 +224,9 @@ class SettingsDialog(QDialog):
         self.preview_button.clicked.connect(self.on_preview_clicked)
         self.apply_button.clicked.connect(self.on_apply_clicked)
         self.cancel_button.clicked.connect(self.on_cancel_clicked)
+        self.db_browse_button.clicked.connect(self.on_db_browse_clicked)
+        self.add_folder_button.clicked.connect(self.on_add_folder_clicked)
+        self.remove_folder_button.clicked.connect(self.on_remove_folder_clicked)
         self.button_box.rejected.connect(self.reject)
         self.finished.connect(self.on_dialog_finished)
         self.set_index_model(None)
@@ -210,6 +252,9 @@ class SettingsDialog(QDialog):
     def set_settings(self, settings: Settings):
         self.model_combo.setCurrentText(settings.embedding_model or "")
         self.device_combo.setCurrentText(settings.device)
+        self.db_edit.setText(settings.db or "")
+        self.folders_list.clear()
+        self.folders_list.addItems(list(settings.folders))
         ocr = dict(settings.ocr)
         version, size, lang = (ocr.get(f"Rec.{key}") for key in ("ocr_version", "model_type", "lang_type"))
         chosen = ocr_model_params(version, size, lang) if version and size and lang else None
@@ -241,14 +286,17 @@ class SettingsDialog(QDialog):
         device = self.device_combo.currentText().strip()
         if not device:
             raise ValueError("Choose a device (auto picks a GPU if there is one).")
-        return Settings(embedding_model=self.model_combo.currentText().strip() or None, device=device, ocr=ocr)
+        folders = tuple(self.folders_list.item(row).text() for row in range(self.folders_list.count()))
+        return Settings(embedding_model=self.model_combo.currentText().strip() or None, device=device, ocr=ocr,
+                        db=self.db_edit.text().strip() or None, folders=folders)
 
     def is_busy(self) -> bool:
         return not self.apply_button.isEnabled()
 
     def _set_busy(self, busy: bool, cancellable: bool = False):
         for widget in (self.model_combo, self.device_combo, self.ocr_version_combo, self.ocr_extra_edit,
-                       self.preview_button, self.apply_button):
+                       self.db_edit, self.db_browse_button, self.folders_list, self.add_folder_button,
+                       self.remove_folder_button, self.preview_button, self.apply_button):
             widget.setEnabled(not busy)
         chosen = self.ocr_version_combo.currentData() is not None
         self.ocr_size_combo.setEnabled(not busy and chosen)
@@ -305,6 +353,30 @@ class SettingsDialog(QDialog):
                 self.ocr_lang_combo.setCurrentIndex(row)
                 break
         self.ocr_lang_combo.setEnabled(version is not None)
+
+    @Slot()
+    def on_db_browse_clicked(self):
+        start = self.db_edit.text().strip() or str(self._core.db_path)
+        path, _ = QFileDialog.getSaveFileName(self, "Index file", start, "",
+                                              options=QFileDialog.Option.DontConfirmOverwrite)
+        if path:
+            self.db_edit.setText(path)
+
+    @Slot()
+    def on_add_folder_clicked(self):
+        folder = QFileDialog.getExistingDirectory(self, "Picture folder")
+        if folder:
+            self.add_folder(folder)
+
+    def add_folder(self, folder: str):
+        if folder and not self.folders_list.findItems(folder, Qt.MatchFlag.MatchExactly):
+            self.folders_list.addItem(folder)
+
+    @Slot()
+    def on_remove_folder_clicked(self):
+        for item in self.folders_list.selectedItems() or [self.folders_list.currentItem()]:
+            if item is not None:
+                self.folders_list.takeItem(self.folders_list.row(item))
 
     @Slot()
     def on_preview_clicked(self):

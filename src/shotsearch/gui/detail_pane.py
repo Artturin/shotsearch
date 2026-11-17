@@ -139,6 +139,11 @@ class DetailPane(QWidget):
     def current_path(self) -> str | None:
         return self._path
 
+    def set_core(self, core: ShotSearch):
+        """Look things up in another index from now on (the window switched profile)."""
+        self._core = core
+        self.show_result(None)
+
     def show_result(self, result: SearchResult | None):
         """Show what the result already says at once; the stored text and the preview follow."""
         self._request += 1

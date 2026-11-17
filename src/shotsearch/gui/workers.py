@@ -95,6 +95,18 @@ class TaskRunner(QObject):
     def on_task_done(self, key: int):
         self._active.pop(key, None)
 
+    def drain(self, timeout_ms: int = -1) -> bool:
+        """Drop queued tasks and wait for the running ones, then carry on accepting work
+        (switching to another index). Cancel long operations first."""
+        for pool in self.pools:
+            pool.clear()
+        drained = True
+        for pool in self.pools:
+            drained = pool.waitForDone(timeout_ms) and drained
+        if drained:
+            self._active.clear()
+        return drained
+
     def shutdown(self, timeout_ms: int = -1) -> bool:
         """Drop queued tasks and wait for the running ones. Cancel long operations first.
 

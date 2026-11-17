@@ -5,14 +5,14 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import StubEmbedder, Stubs, make_image
+from conftest import CATEGORIES, StubEmbedder, Stubs, make_image
 
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 
 from PySide6.QtCore import QLoggingCategory, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QKeySequence, QPixmap
-from PySide6.QtWidgets import QListView
+from PySide6.QtWidgets import QInputDialog, QListView
 
 from shotsearch.core import (
     DEFAULT_MODEL,
@@ -23,10 +23,13 @@ from shotsearch.core import (
     Settings,
     ShotSearch,
     Stage,
+    create_profile,
+    list_profiles,
     ocr_model_params,
+    resolve_profile,
 )
 from shotsearch.gui import MainWindow
-from shotsearch.gui.app import configure_platform, quiet_known_qt_noise
+from shotsearch.gui.app import configure_platform, quiet_known_qt_noise, starting_profile
 from shotsearch.gui.categories_dialog import CategoriesDialog
 from shotsearch.gui.images import decode_thumbnail
 from shotsearch.gui.settings_dialog import SettingsDialog
@@ -693,6 +696,185 @@ def test_stale_ocr_shows_in_the_status_bar_and_the_index_panel_redoes_it(qtbot, 
         qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
     assert done.args[0].analysed == 5 and stubs.ocr.params == korean
     qtbot.waitUntil(lambda: "OCR settings" not in w.stats_label.text(), timeout=WAIT)
+
+
+# --------------------------------------------------------------------------- #
+# profiles
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def profile_window(qtbot, stubs, settings, pics, tmp_path):
+    """A window on the default profile (empty index) that can switch to `work` (the five pictures).
+    Both use the default profile's categories.json."""
+    config = tmp_path / "xdg-config" / "shotsearch"
+    config.mkdir(parents=True)
+    (config / "categories.json").write_text(json.dumps(CATEGORIES))
+    create_profile("work")
+    earlier = ShotSearch(models=Stubs().manager(), profile=resolve_profile("work"))
+    earlier.index(IndexOptions(paths=[pics]))
+    earlier.close()
+    models = stubs.manager()  # one manager for every profile, as in the real application
+    opened = []
+
+    def open_profile(name, db=None):
+        core = ShotSearch(db, models=models, profile=resolve_profile(name))
+        opened.append(core)
+        return core
+
+    window = MainWindow(open_profile(None), settings, open_profile=open_profile)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+    qtbot.waitUntil(lambda: window.stats_label.text().startswith("0 images"), timeout=WAIT)
+    yield window
+    window.close()
+    for core in opened:
+        core.close()
+
+
+def profile_actions(window):
+    window.on_profile_menu_about_to_show()  # as when the menu opens
+    return {a.text(): a for a in window.profile_group.actions()}
+
+
+def test_profile_menu_switches_the_window_to_another_index(qtbot, profile_window, pics, settings):
+    w = profile_window
+    actions = profile_actions(w)
+    assert list(actions) == ["default", "work"] and actions["default"].isChecked() and not actions["work"].isChecked()
+    assert w.new_profile_action in w.profile_menu.actions() and w.profile_menu.isEnabled()
+    assert w.windowTitle() == f"shotsearch — {w.core.db_path}"
+
+    actions["work"].trigger()
+    assert w.core.profile.label == "work" and w.windowTitle() == f"shotsearch — work: {w.core.db_path}"
+    assert profile_actions(w)["work"].isChecked()
+    qtbot.waitUntil(lambda: w.stats_label.text().startswith("5 images"), timeout=WAIT)
+    assert w.search_bar.category_combo.count() == 4  # the default profile's categories, by fallback
+    search(qtbot, w, "green picture", SearchMode.TEXT, expect=1)
+    w.results_view.setCurrentIndex(w.results_model.index(0))
+    qtbot.waitUntil(lambda: w.detail_pane.text_edit.toPlainText() == "green picture", timeout=WAIT)
+
+    assert w.switch_profile(None)  # back: nothing of the other index is left on screen
+    assert w.results_model.rowCount() == 0 and w.detail_pane.current_path() is None
+    assert w.detail_pane.text_edit.toPlainText() == ""
+    qtbot.waitUntil(lambda: w.stats_label.text().startswith("0 images"), timeout=WAIT)
+    assert w.search_bar.category_combo.count() == 1
+    search(qtbot, w, "green picture", SearchMode.TEXT, expect=0)
+    assert settings.value("profile/last") == "default"
+
+    assert not w.switch_profile("nope") and w.core.profile.label == "default"
+    assert w.statusBar().currentMessage() == "no profile 'nope'; there is: default, work"
+
+
+def test_switching_profile_cancels_running_work_and_waits(qtbot, profile_window, stubs, tmp_path):
+    w = profile_window
+    folder = tmp_path / "shots"
+    for i in range(40):
+        make_image(folder / f"{i:02}.png", "red", (4 + i, 4))
+    started, calls = threading.Event(), []
+
+    def slow_ocr(self, image):
+        calls.append(1)
+        started.set()
+        time.sleep(0.02)
+        return "text", 0.9
+
+    stubs.ocr.__class__ = type("SlowOCR", (type(stubs.ocr),), {"__call__": slow_ocr})
+    panel = open_index_panel(w)
+    panel.set_folder(str(folder))
+    qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(started.is_set, timeout=WAIT)
+    w.search_bar.query_edit.setText("x")
+    w.search_bar.request_search()
+    default_core = w.core
+
+    assert w.switch_profile("work")
+    # the index run was cancelled and waited for; only the new profile's overview may be loading now
+    assert w.runner.write_pool.activeThreadCount() == 0 and w.runner.active_count <= 1
+    assert len(calls) < 40 and not panel.is_running() and panel.start_button.isEnabled()
+    assert panel.summary_edit.toPlainText() == ""  # the cancelled run of the other profile reports nothing here
+    done = len(calls)
+    qtbot.wait(100)
+    assert len(calls) == done and w.results_model.rowCount() == 0  # the stale search did not land either
+    qtbot.waitUntil(lambda: w.stats_label.text().startswith("5 images"), timeout=WAIT)
+    assert default_core.stats().total < 40  # that index kept what was committed, no more
+    search(qtbot, w, "red", SearchMode.SEMANTIC, expect=5)  # and the window works on the new profile
+
+
+def test_new_profile_from_the_menu(qtbot, profile_window, monkeypatch):
+    w = profile_window
+    answers = iter([("bad name!", True), ("fresh", True), ("", False)])
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: next(answers))
+    w.new_profile_action.trigger()
+    assert w.core.profile.label == "default" and "not a usable profile name" in w.statusBar().currentMessage()
+    w.new_profile_action.trigger()
+    assert w.core.profile.label == "fresh" and list_profiles() == ["fresh", "work"]
+    assert list(profile_actions(w)) == ["default", "fresh", "work"] and profile_actions(w)["fresh"].isChecked()
+    qtbot.waitUntil(lambda: w.stats_label.text().startswith("0 images"), timeout=WAIT)
+    w.new_profile_action.trigger()  # cancelled dialog: nothing happens
+    assert w.core.profile.label == "fresh"
+
+
+def test_index_panel_remembers_a_folder_and_indexes_all_profile_folders(qtbot, profile_window, pics):
+    w = profile_window
+    panel = open_index_panel(w)
+    assert not panel.all_folders_check.isEnabled() and panel.remember_check.isEnabled()
+    panel.set_folder(str(pics))
+    panel.remember_check.setChecked(True)
+    with qtbot.waitSignal(panel.finished, timeout=WAIT) as done:
+        qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+    assert done.args[0].analysed == 5
+    assert w.core.settings().folders == (str(pics),)  # written to the profile's config.json
+    qtbot.waitUntil(panel.all_folders_check.isEnabled, timeout=WAIT)
+    assert panel.all_folders_check.text() == "&All of this profile's folders (1)"
+
+    panel.set_folder("")
+    panel.all_folders_check.setChecked(True)
+    assert not panel.folder_combo.isEnabled() and not panel.remember_check.isEnabled()
+    with qtbot.waitSignal(panel.finished, timeout=WAIT) as done:
+        qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+    report = done.args[0]
+    assert report.plan.unchanged == 5 and [str(r) for r in report.plan.roots] == [str(pics)]
+    assert w.core.settings().folders == (str(pics),)  # not added twice
+
+
+def test_settings_dialog_locations_reopen_the_profile(qtbot, profile_window, pics, tmp_path):
+    w = profile_window
+    dialog = settings_dialog(w, w.core)
+    assert dialog.db_edit.text() == "" and dialog.folders_list.count() == 0
+    dialog.db_edit.setText(str(tmp_path / "moved.db"))
+    dialog.add_folder(str(pics))
+    dialog.add_folder(str(pics))  # twice: listed once
+    assert dialog.settings().folders == (str(pics),) and dialog.settings().db == str(tmp_path / "moved.db")
+
+    qtbot.mouseClick(dialog.preview_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: not dialog.is_busy(), timeout=WAIT)
+    assert "The profile would be reopened on that index file." in dialog.preview_edit.toPlainText()
+    assert not w.core.settings_path.exists()
+
+    with qtbot.waitSignal(dialog.applied, timeout=WAIT):
+        qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
+    assert w.core.db_path == tmp_path / "moved.db" and w.core.profile.is_default  # same profile, new index file
+    assert json.loads(w.core.settings_path.read_text())["folders"] == [str(pics)]
+    qtbot.waitUntil(lambda: w.index_panel.all_folders_check.isEnabled(), timeout=WAIT)
+    dialog.folders_list.setCurrentRow(0)
+    qtbot.mouseClick(dialog.remove_folder_button, Qt.MouseButton.LeftButton)
+    assert dialog.folders_list.count() == 0
+
+
+def test_recent_folders_are_per_profile_and_the_last_profile_is_remembered(qtbot, profile_window, settings, tmp_path):
+    w = profile_window
+    w.index_panel.set_recent_folders(["/default/a", "/default/b"])
+    assert w.switch_profile("work")
+    assert w.index_panel.recent_folders() == []
+    w.index_panel.set_recent_folders(["/work/a"])
+    assert w.switch_profile(None) and w.index_panel.recent_folders() == ["/default/a", "/default/b"]
+    assert w.switch_profile("work") and w.index_panel.recent_folders() == ["/work/a"]
+    w.close()
+    assert settings.value("profile/last") == "work"
+    assert starting_profile(None, settings) == "work"       # the GUI reopens where it was
+    assert starting_profile("other", settings) == "other"   # unless a profile is asked for
+    resolve_profile("work").config_dir.rmdir()
+    assert starting_profile(None, settings) is None         # a profile that is gone: back to the default
 
 
 # --------------------------------------------------------------------------- #
