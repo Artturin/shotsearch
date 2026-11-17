@@ -82,6 +82,8 @@ class IndexPanel(QWidget):
         self.keep_missing_check = QCheckBox("&Keep entries for deleted files", self)
         self.retry_errors_check = QCheckBox("&Retry failed", self)
         self.retry_errors_check.setToolTip("Analyse images again that failed in an earlier run")
+        self.redo_ocr_check = QCheckBox("Redo &text with the current OCR settings", self)
+        self.redo_ocr_check.setToolTip("Analyse images again whose text came from other OCR settings")
 
         self.start_button = QPushButton("&Start", self)
         self.cancel_button = QPushButton("&Cancel", self)
@@ -101,13 +103,14 @@ class IndexPanel(QWidget):
         folder_row.addWidget(QLabel("Folder", self))
         folder_row.addWidget(self.folder_combo, 1)
         folder_row.addWidget(self.browse_button)
-        options_row = QHBoxLayout()
-        options_row.addWidget(self.dry_run_check)
-        options_row.addWidget(self.keep_missing_check)
-        options_row.addWidget(self.retry_errors_check)
-        options_row.addStretch(1)
-        options_row.addWidget(self.start_button)
-        options_row.addWidget(self.cancel_button)
+        options_row = QGridLayout()  # two rows of options, so the panel stays narrow enough to tile
+        options_row.addWidget(self.dry_run_check, 0, 0)
+        options_row.addWidget(self.keep_missing_check, 1, 0)
+        options_row.addWidget(self.retry_errors_check, 0, 1)
+        options_row.addWidget(self.redo_ocr_check, 1, 1)
+        options_row.setColumnStretch(2, 1)
+        options_row.addWidget(self.start_button, 0, 3)
+        options_row.addWidget(self.cancel_button, 0, 4)
 
         layout = QGridLayout(self)
         layout.addLayout(folder_row, 0, 0)
@@ -157,7 +160,7 @@ class IndexPanel(QWidget):
         self.start_button.setEnabled(not running)
         self.cancel_button.setEnabled(running)
         for widget in (self.folder_combo, self.browse_button, self.dry_run_check, self.keep_missing_check,
-                       self.retry_errors_check):
+                       self.retry_errors_check, self.redo_ocr_check):
             widget.setEnabled(not running)
 
     def _show_file(self, text: str):
@@ -189,7 +192,8 @@ class IndexPanel(QWidget):
             return
         self._keep_missing = self.keep_missing_check.isChecked()
         opts = IndexOptions(paths=[folder], keep_missing=self._keep_missing,
-                            retry_errors=self.retry_errors_check.isChecked())
+                            retry_errors=self.retry_errors_check.isChecked(),
+                            redo_ocr=self.redo_ocr_check.isChecked())
         self._run += 1
         self._cancel = CancelToken()
         self._set_running(True)

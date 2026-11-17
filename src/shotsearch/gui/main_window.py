@@ -14,6 +14,7 @@ from shotsearch.core import (
     IndexReport,
     ModelState,
     ModelStatus,
+    Pending,
     SearchMode,
     SearchQuery,
     SearchResult,
@@ -26,6 +27,7 @@ from shotsearch.gui.detail_pane import DetailPane
 from shotsearch.gui.index_panel import IndexPanel
 from shotsearch.gui.results import ResultsModel, ResultsView
 from shotsearch.gui.search_bar import SearchBar
+from shotsearch.gui.settings_dialog import SettingsDialog, SettingsOutcome
 from shotsearch.gui.thumbnails import ThumbnailLoader
 from shotsearch.gui.workers import ModelStatusBridge, Task, TaskRunner
 
@@ -37,16 +39,24 @@ class Overview:
     """What the status bar and the category filter show; gathered on a worker thread."""
     stats: Stats
     categories: list[str]
-    stale: bool          # categories.json changed since the images were labelled
-    problem: str = ""    # e.g. an unreadable categories.json
+    stale: bool                     # categories.json changed since the images were labelled
+    pending: Pending | None = None  # what lags behind config.json; None if that could not be read
+    problem: str = ""               # e.g. an unreadable categories.json or config.json
 
 
 def load_overview(core: ShotSearch) -> Overview:
-    stats, categories = core.stats(), core.indexed_categories()
+    overview = Overview(core.stats(), core.indexed_categories(), stale=False)
+    problems = []
     try:
-        return Overview(stats, categories, core.categories_stale())
+        overview.stale = core.categories_stale()
     except ShotsearchError as e:
-        return Overview(stats, categories, False, str(e))
+        problems.append(str(e))
+    try:
+        overview.pending = core.pending()
+    except ShotsearchError as e:
+        problems.append(str(e))
+    overview.problem = "\n".join(problems)
+    return overview
 
 
 def model_status_text(status: ModelStatus) -> str:
@@ -69,6 +79,8 @@ class MainWindow(QMainWindow):
         self._search_request = 0    # newest search; results of older ones are dropped
         self._overview_request = 0
         self._categories_dialog: CategoriesDialog | None = None
+        self._settings_dialog: SettingsDialog | None = None
+        self._index_model: str | None = None  # from the last overview
         self.setWindowTitle(f"shotsearch — {core.db_path}")
         self.resize(1200, 760)
 
@@ -139,6 +151,10 @@ class MainWindow(QMainWindow):
         self.categories_action = QAction("Edit &categories…", self)
         self.categories_action.triggered.connect(self.on_categories_triggered)
 
+        self.settings_action = QAction("&Settings…", self)
+        self.settings_action.setShortcut(QKeySequence("Ctrl+,"))
+        self.settings_action.triggered.connect(self.on_settings_triggered)
+
         self.quit_action = QAction("&Quit", self)
         self.quit_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Quit))
         self.quit_action.triggered.connect(self.on_quit_triggered)
@@ -163,6 +179,7 @@ class MainWindow(QMainWindow):
         file_menu = self.menuBar().addMenu("&File")
         file_menu.addAction(self.index_action)
         file_menu.addAction(self.categories_action)
+        file_menu.addAction(self.settings_action)
         file_menu.addSeparator()
         file_menu.addAction(self.quit_action)
         edit_menu = self.menuBar().addMenu("&Edit")
@@ -293,6 +310,15 @@ class MainWindow(QMainWindow):
         self._categories_dialog.exec()
 
     @Slot()
+    def on_settings_triggered(self):
+        if self._settings_dialog is None:
+            self._settings_dialog = SettingsDialog(self._core, self.runner, self)
+            self._settings_dialog.applied.connect(self.on_settings_applied)
+        self._settings_dialog.reload()
+        self._settings_dialog.set_index_model(self._index_model)
+        self._settings_dialog.exec()
+
+    @Slot()
     def on_quit_triggered(self):
         self.close()
 
@@ -314,18 +340,30 @@ class MainWindow(QMainWindow):
         if self.search_bar.has_query():
             self.search_bar.request_search()
 
+    @Slot(object)
+    def on_settings_applied(self, outcome: SettingsOutcome):
+        self.refresh_overview()
+        if outcome.reembed is not None and outcome.reembed.applied and self.search_bar.has_query():
+            self.search_bar.request_search()  # the results as the new model ranks them
+
     @Slot(int, object)
     def on_overview_loaded(self, request: int, overview: Overview):
         if request != self._overview_request:
             return
         st = overview.stats
+        pending = overview.pending
+        self._index_model = pending.index_model if pending else st.model
         text = f"{st.total} images · {st.with_text} with text"
         if st.errors:
             text += f" · {st.errors} failed"
         if overview.stale:
             text += " · categories changed: recategorize"
+        if pending and pending.model_change:
+            text += " · model change pending: apply it in Settings"
+        if pending and pending.stale_ocr:
+            text += f" · {pending.stale_ocr} with text from other OCR settings"
         if overview.problem:
-            text += " · categories.json is not usable"
+            text += " · a settings file is not usable"
         self.stats_label.setText(text)
         self.stats_label.setToolTip(overview.problem or f"{st.db_path}\nmodel: {st.model or '-'}")
         self.search_bar.set_categories(overview.categories)
@@ -354,8 +392,9 @@ class MainWindow(QMainWindow):
         self._search_request += 1      # whatever still arrives is stale
         self._overview_request += 1
         self.index_panel.cancel()
-        if self._categories_dialog is not None:
-            self._categories_dialog.cancel()
+        for dialog in (self._categories_dialog, self._settings_dialog):
+            if dialog is not None:
+                dialog.cancel()
         self.hide()  # the wait below can take a moment (an OCR batch, a model load): don't look hung
         self.runner.shutdown()
         self.model_bridge.stop()

@@ -9,6 +9,7 @@ One class per component, each in its own module:
     DetailPane        detail_pane.py        preview, OCR text, copy/open buttons
     IndexPanel        index_panel.py        folder, dry run, progress, cancel, summary
     CategoriesDialog  categories_dialog.py  edit categories.json, preview, apply
+    SettingsDialog    settings_dialog.py    edit config.json (models, device), preview, apply
     TaskRunner, Task  workers.py            thread pools; core callbacks -> Qt signals
 
 All work that can take time runs on the TaskRunner's pools and comes back

@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QLoggingCategory, QSettings
 from PySide6.QtWidgets import QApplication
 
-from shotsearch.core import ModelManager, ShotSearch
+from shotsearch.core import ModelManager, ShotSearch, ShotsearchError
 from shotsearch.gui.main_window import MainWindow
 
 APP_NAME = "shotsearch"
@@ -36,7 +36,8 @@ def quiet_known_qt_noise():
     QLoggingCategory.setFilterRules("qt.qpa.wayland.textinput.warning=false")
 
 
-def run(db_path: Path | None = None, device: str = "auto", argv: list[str] | None = None) -> int:
+def run(db_path: Path | None = None, device: str | None = None, argv: list[str] | None = None) -> int:
+    """`device` overrides config.json for this run."""
     configure_platform()
     quiet_known_qt_noise()
     app = QApplication(argv if argv is not None else sys.argv[:1])
@@ -46,7 +47,11 @@ def run(db_path: Path | None = None, device: str = "auto", argv: list[str] | Non
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C in the terminal ends the app
 
-    core = ShotSearch(db_path, models=ModelManager(device=device))
+    core = ShotSearch(db_path, models=ModelManager())
+    try:
+        core.models.set_device(device or core.settings().device)
+    except ShotsearchError:  # an unusable config.json: the settings dialog says so; start with "auto"
+        core.models.set_device(device or "auto")
     window = MainWindow(core)
     window.show()
     try:
