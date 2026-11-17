@@ -126,6 +126,48 @@ ss index --redo-ocr DIR     # after changing ocr: redo only the images with text
 In the GUI the same settings are under File > Settings (`Ctrl+,`): Preview is a
 dry run, Apply writes the file and re-embeds if the model changed.
 
+## Profiles
+
+A profile is a separate index with its own picture folders, and its own
+categories and model settings where it wants them. Without `--profile`
+everything uses the default profile, exactly as before.
+
+```sh
+ss profiles --create memes          # -n to see what it would create
+ss profiles                         # list: index file, image count, folders
+ss --profile memes index ~/Pictures/Memes
+ss --profile memes search "monday"
+export SHOTSEARCH_PROFILE=memes     # or select one for the whole shell
+```
+
+```
+~/.config/shotsearch/
+  config.json  categories.json            default profile
+  profiles/memes/config.json              {"folders": ["~/Pictures/Memes"], "db": "/mnt/big/memes.db"}
+  profiles/memes/categories.json          optional
+~/.local/share/shotsearch/
+  index.db                                default profile
+  profiles/memes/index.db                 unless "db" says otherwise
+```
+
+- `"folders"` lists a profile's picture folders: `ss index` with no paths goes
+  through them. `"db"` puts the index file somewhere else. Relative paths are
+  relative to the config file. Both keys also work in the default profile.
+- A profile without a `categories.json` uses the default profile's. Its
+  `config.json` is laid over the default profile's key by key, so a profile that
+  only lists folders keeps your usual models. `"db"` and `"folders"` are never
+  inherited.
+- Which index: `--db`, else `$SHOTSEARCH_DB` (default profile only), else `"db"`,
+  else the standard location.
+- A name that does not exist is an error, not a new empty index. To remove a
+  profile, delete its two directories.
+
+In the GUI the Profile menu switches the open window to another profile (loaded
+models stay loaded) and creates new ones; `ss gui --profile NAME` picks the
+starting one, otherwise it opens the one used last. The index panel can index
+"all of this profile's folders" and remember a folder in the profile; File >
+Settings > Locations edits the index file and the folders.
+
 ## GUI
 
 ```sh
