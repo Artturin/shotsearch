@@ -174,7 +174,8 @@ def test_errors_exit_with_a_message_not_a_traceback(run, pics, tmp_path):
     code, _, err = run("index", "--model", "other/model", pics)
     assert code == 1 and err == (
         "shotsearch: error: index was built with google/siglip2-base-patch16-224; mixing embedding models "
-        "breaks search. Use --model google/siglip2-base-patch16-224, or start a new index with --db.\n")
+        "breaks search. Use --model google/siglip2-base-patch16-224, switch the index with "
+        "`shotsearch reembed --model other/model`, or start a new index with --db.\n")
 
 
 def test_pick_without_fzf(run, monkeypatch):

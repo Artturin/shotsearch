@@ -32,7 +32,8 @@ class ModelMismatchError(ShotsearchError):
 
     def __init__(self, stored: str, requested: str):
         self.stored, self.requested = stored, requested
-        super().__init__(f"index was built with {stored}, not {requested}; mixing embedding models breaks search")
+        super().__init__(f"index was built with {stored}, not {requested}; mixing embedding models breaks "
+                         "search. Re-embed the index to switch models")
 
 
 class UnknownCategoryError(ShotsearchError):
@@ -67,6 +68,20 @@ class CategoriesError(ShotsearchError):
 
 
 class CategoriesExistError(ShotsearchError):
+    def __init__(self, path: Path):
+        self.path = path
+        super().__init__(f"{path} already exists")
+
+
+class SettingsError(ShotsearchError):
+    """config.json (or settings handed to the core) is unusable."""
+
+    def __init__(self, reason: str, path: Path | None = None):
+        self.reason, self.path = reason, path
+        super().__init__(f"{path}: {reason}" if path else reason)
+
+
+class SettingsExistError(ShotsearchError):
     def __init__(self, path: Path):
         self.path = path
         super().__init__(f"{path} already exists")

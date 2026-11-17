@@ -9,9 +9,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from shotsearch.core.categories import categories_fingerprint, categories_stale
-from shotsearch.core.db import COPY, UPSERT, set_meta
+from shotsearch.core.db import COPY, UPSERT, ocr_settings_column, set_meta
 from shotsearch.core.images import load_image
 from shotsearch.core.models import ModelManager, classify
+from shotsearch.core.settings import ocr_fingerprint
 from shotsearch.core.types import (
     CancelToken,
     IndexOptions,
@@ -64,11 +65,18 @@ def under(path: str, roots: list[Path]) -> bool:
     return any(path == str(r) or path.startswith(str(r) + os.sep) for r in roots)
 
 
-def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *,
-              progress: ProgressCallback | None = None, cancel: CancelToken | None = None) -> IndexPlan:
-    """Read-only. Raises OperationCancelled if the token is set while scanning."""
-    plan = IndexPlan(roots=list(roots))
-    rows = {r["path"]: r for r in con.execute("SELECT id, path, size, mtime, hash, error FROM files")}
+def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo_ocr: bool = False,
+              ocr_params: dict | None = None, progress: ProgressCallback | None = None,
+              cancel: CancelToken | None = None) -> IndexPlan:
+    """Read-only. Raises OperationCancelled if the token is set while scanning.
+
+    With `redo_ocr`, images whose stored text came from other OCR settings than `ocr_params`
+    are planned for analysis again.
+    """
+    plan = IndexPlan(roots=list(roots), ocr_params=dict(ocr_params or {}))
+    current_ocr = ocr_fingerprint(ocr_params)
+    rows = {r["path"]: r for r in con.execute(
+        f"SELECT id, path, size, mtime, hash, error, {ocr_settings_column(con)} AS ocr_settings FROM files")}
     seen: set[str] = set()
     new: list[Item] = []
 
@@ -84,7 +92,8 @@ def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *,
             continue
         seen.add(key)
         row = rows.get(key)
-        redo = bool(row) and (force or (retry_errors and bool(row["error"])))
+        redo = bool(row) and (force or (retry_errors and bool(row["error"])) or (
+            redo_ocr and row["ocr_settings"] is not None and row["ocr_settings"] != current_ocr))
         if row and row["size"] == st.st_size and row["mtime"] == st.st_mtime:
             if redo:
                 plan.analyse.append(Item(p, row["hash"], st.st_size, st.st_mtime, row["id"]))
@@ -162,7 +171,8 @@ def apply_plan(con, plan: IndexPlan, opts: IndexOptions, models: ModelManager, c
     # both faster and much lighter on CPU than one image using every core.
     if progress:
         progress(ProgressEvent(Stage.MODELS, message="loading models"))
-    ocr = None if opts.no_ocr else models.ocr(opts.ocr_params, threads=2 if opts.jobs > 1 else None)
+    ocr = None if opts.no_ocr else models.ocr(plan.ocr_params or None, threads=2 if opts.jobs > 1 else None)
+    ocr_settings = None if opts.no_ocr else ocr_fingerprint(plan.ocr_params)
     emb = models.embedder(plan.model)
     cat_names = list(cats)
     cat_emb = emb.texts(list(cats.values()))
@@ -175,7 +185,7 @@ def apply_plan(con, plan: IndexPlan, opts: IndexOptions, models: ModelManager, c
         progress(ProgressEvent(Stage.ANALYSE, current=0, total=len(plan.analyse)))
     pool = ThreadPoolExecutor(max_workers=opts.jobs)
     try:
-        _analyse_batches(con, plan.analyse, opts.batch_size, pool, ocr, emb, cat_emb, cat_names,
+        _analyse_batches(con, plan.analyse, opts.batch_size, pool, ocr, ocr_settings, emb, cat_emb, cat_names,
                          report, progress, cancel)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
@@ -188,7 +198,7 @@ def apply_plan(con, plan: IndexPlan, opts: IndexOptions, models: ModelManager, c
     return report
 
 
-def load_and_ocr(it: Item, ocr, cancel: CancelToken | None = None):
+def load_and_ocr(it: Item, ocr, cancel: CancelToken | None = None, ocr_settings: str | None = None):
     """-> (record for UPSERT, image for the embedder or None on error), or None once cancelled.
 
     Runs in worker threads.
@@ -197,7 +207,8 @@ def load_and_ocr(it: Item, ocr, cancel: CancelToken | None = None):
         return None
     rec = {"path": str(it.path), "size": it.size, "mtime": it.mtime, "hash": it.hash,
            "width": None, "height": None, "ocr_text": "", "ocr_conf": None, "category": None,
-           "category_score": None, "embedding": None, "error": None, "indexed_at": time.time()}
+           "category_score": None, "embedding": None, "error": None, "indexed_at": time.time(),
+           "ocr_settings": ocr_settings if ocr else None}
     try:
         im = load_image(it.path)
         rec["width"], rec["height"] = im.size
@@ -207,16 +218,32 @@ def load_and_ocr(it: Item, ocr, cancel: CancelToken | None = None):
         return rec, im
     except Exception as e:  # noqa: BLE001 - keep going, record the error
         rec["error"] = f"{type(e).__name__}: {e}"
+        rec["ocr_settings"] = None
         return rec, None
 
 
-def _analyse_batches(con, items, batch_size, pool, ocr, emb, cat_emb, cat_names, report: IndexReport,
-                     progress: ProgressCallback | None, cancel: CancelToken | None):
+def embed_each(emb, images) -> list:
+    """One vector, or the exception that image caused, per image."""
+    try:
+        return list(emb.images(images))
+    except Exception:  # noqa: BLE001 - retry one at a time to isolate the bad image
+        out = []
+        for im in images:
+            try:
+                out.append(emb.images([im])[0])
+            except Exception as e:  # noqa: BLE001
+                out.append(e)
+        return out
+
+
+def _analyse_batches(con, items, batch_size, pool, ocr, ocr_settings, emb, cat_emb, cat_names,
+                     report: IndexReport, progress: ProgressCallback | None, cancel: CancelToken | None):
     import numpy as np
     done = 0
     for batch in chunks(items, batch_size):
         records, images = [], []
-        for result in pool.map(functools.partial(load_and_ocr, ocr=ocr, cancel=cancel), batch):
+        for result in pool.map(functools.partial(load_and_ocr, ocr=ocr, cancel=cancel,
+                                                 ocr_settings=ocr_settings), batch):
             if result is None:  # cancelled before this image was started
                 continue
             rec, im = result
@@ -232,20 +259,16 @@ def _analyse_batches(con, items, batch_size, pool, ocr, emb, cat_emb, cat_names,
 
         ok = [r for r in records if r["error"] is None]
         if ok:
-            try:
-                vecs = emb.images(images)
-            except Exception:  # noqa: BLE001 - retry one at a time to isolate the bad image
-                vecs = []
-                for r, im in zip(ok, images):
-                    try:
-                        vecs.append(emb.images([im])[0])
-                    except Exception as e:  # noqa: BLE001
-                        r["error"] = f"embedding failed: {e}"
-                ok = [r for r in ok if r["error"] is None]
-            if len(vecs):
-                vecs = np.stack(vecs)
+            embedded = []
+            for r, vec in zip(ok, embed_each(emb, images)):
+                if isinstance(vec, Exception):
+                    r["error"] = f"embedding failed: {vec}"
+                else:
+                    embedded.append((r, vec))
+            if embedded:
+                vecs = np.stack([vec for _, vec in embedded])
                 labels = classify(vecs, cat_emb, cat_names, emb.scale)
-                for r, vec, (cat, score) in zip(ok, vecs, labels):
+                for (r, _), vec, (cat, score) in zip(embedded, vecs, labels):
                     r["embedding"] = vec.astype(np.float32).tobytes()
                     r["category"], r["category_score"] = cat, score
 

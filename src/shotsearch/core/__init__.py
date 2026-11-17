@@ -10,8 +10,10 @@ from shotsearch.core.config import (
     DEFAULT_CATEGORIES,
     DEFAULT_MODEL,
     IMAGE_EXTS,
+    KNOWN_MODELS,
     PROG,
     categories_file,
+    config_file,
     default_db,
     default_jobs,
 )
@@ -25,13 +27,16 @@ from shotsearch.core.errors import (
     NotIndexedError,
     OperationCancelled,
     PathNotFoundError,
+    SettingsError,
+    SettingsExistError,
     ShotsearchError,
     SQLiteTooOldError,
     UnknownCategoryError,
 )
 from shotsearch.core.images import load_image, load_thumbnail, supported_extensions
-from shotsearch.core.models import EmbedderLike, ModelManager
+from shotsearch.core.models import EmbedderLike, ModelManager, available_ocr_models, ocr_model_params
 from shotsearch.core.service import ShotSearch
+from shotsearch.core.settings import Settings, SettingsDiff, ocr_fingerprint
 from shotsearch.core.types import (
     HL_END,
     HL_START,
@@ -46,10 +51,13 @@ from shotsearch.core.types import (
     Item,
     ModelState,
     ModelStatus,
+    OcrModelChoice,
+    Pending,
     ProgressCallback,
     ProgressEvent,
     PrunePlan,
     RecategorizePlan,
+    ReembedReport,
     SearchMode,
     SearchQuery,
     SearchResult,
@@ -58,13 +66,15 @@ from shotsearch.core.types import (
 )
 
 __all__ = [
-    "DEFAULT_CATEGORIES", "DEFAULT_MODEL", "HL_END", "HL_START", "IMAGE_EXTS", "PROG",
+    "DEFAULT_CATEGORIES", "DEFAULT_MODEL", "HL_END", "HL_START", "IMAGE_EXTS", "KNOWN_MODELS", "PROG",
     "CancelToken", "CategoriesDiff", "CategoriesError", "CategoriesExistError", "CategoryChange",
     "CategoryCount", "EmbedderLike", "EmptyQueryError", "ImageRecord", "IndexOptions", "IndexPlan",
     "IndexReport", "Item", "MissingDependencyError", "ModelManager", "ModelMismatchError", "ModelState",
-    "ModelStatus", "NoEmbeddingsError", "NotIndexedError", "OperationCancelled", "PathNotFoundError",
-    "ProgressCallback", "ProgressEvent", "PrunePlan", "RecategorizePlan", "SQLiteTooOldError",
-    "SearchMode", "SearchQuery", "SearchResult", "ShotSearch", "ShotsearchError", "Stage", "Stats",
-    "UnknownCategoryError", "categories_file", "default_db", "default_jobs", "load_image",
-    "load_thumbnail", "supported_extensions",
+    "ModelStatus", "NoEmbeddingsError", "NotIndexedError", "OcrModelChoice", "OperationCancelled",
+    "PathNotFoundError", "Pending", "ProgressCallback", "ProgressEvent", "PrunePlan", "RecategorizePlan",
+    "ReembedReport", "SQLiteTooOldError", "SearchMode", "SearchQuery", "SearchResult", "Settings",
+    "SettingsDiff", "SettingsError", "SettingsExistError", "ShotSearch", "ShotsearchError", "Stage",
+    "Stats", "UnknownCategoryError", "available_ocr_models", "categories_file", "config_file", "default_db",
+    "default_jobs", "load_image", "load_thumbnail", "ocr_fingerprint", "ocr_model_params",
+    "supported_extensions",
 ]

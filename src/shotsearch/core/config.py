@@ -6,6 +6,15 @@ from pathlib import Path
 
 PROG = "shotsearch"
 DEFAULT_MODEL = "google/siglip2-base-patch16-224"
+# Offered by frontends when choosing an embedding model; any Hugging Face SigLIP id works.
+KNOWN_MODELS = (
+    "google/siglip2-base-patch16-224",
+    "google/siglip2-base-patch16-256",
+    "google/siglip2-base-patch16-384",
+    "google/siglip2-large-patch16-256",
+    "google/siglip2-large-patch16-384",
+    "google/siglip2-so400m-patch14-384",
+)
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"})
 SEARCH_POOL = 50  # candidates taken from each retriever before fusion
 RRF_K = 60
@@ -38,6 +47,10 @@ def default_db() -> Path:
 
 def categories_file() -> Path:
     return xdg("XDG_CONFIG_HOME", ".config") / "categories.json"
+
+
+def config_file() -> Path:
+    return xdg("XDG_CONFIG_HOME", ".config") / "config.json"
 
 
 def default_jobs() -> int:

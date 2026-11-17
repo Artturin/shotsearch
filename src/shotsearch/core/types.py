@@ -41,6 +41,7 @@ class Stage(enum.Enum):
     MODELS = "models"              # loading OCR / the embedding model
     ANALYSE = "analyse"            # OCR + embedding, one event per image
     RECATEGORIZE = "recategorize"
+    REEMBED = "reembed"            # embedding with another model, one event per image
 
 
 @dataclass(frozen=True)
@@ -151,9 +152,10 @@ class IndexOptions:
     keep_missing: bool = False     # don't drop index entries for deleted files
     retry_errors: bool = False     # re-analyse images that failed before
     force: bool = False            # re-analyse every image under the paths
+    redo_ocr: bool = False         # re-analyse images whose text came from other OCR settings
     no_ocr: bool = False           # embeddings/categories only
-    ocr_params: dict | None = None
-    model: str | None = None       # None: the index's model, or the default for a new index
+    ocr_params: dict | None = None  # RapidOCR params for this run, on top of the settings' `ocr`
+    model: str | None = None       # None: the index's model, else the settings', else the default
     batch_size: int = 16
     jobs: int = field(default_factory=default_jobs)
 
@@ -171,6 +173,7 @@ class Item:
 class IndexPlan:
     """What an index run will do. Building one reads the index and the disk but writes nothing."""
     model: str = ""
+    ocr_params: dict = field(default_factory=dict)  # the settings' OCR params merged with the run's
     roots: list[Path] = field(default_factory=list)
     unchanged: int = 0
     touched: list = field(default_factory=list)   # (row_id, size, mtime): same content, new mtime
@@ -204,6 +207,49 @@ class IndexReport:
 class PrunePlan:
     missing: list[tuple[int, str]]  # (row_id, path) of entries whose file is gone
     dry_run: bool = False
+
+
+@dataclass
+class ReembedReport:
+    """Switching the index to another embedding model. A dry run fills in the counts only."""
+    model_from: str | None
+    model_to: str
+    to_embed: int = 0          # distinct images still to embed with the new model
+    staged: int = 0            # already embedded by an earlier, interrupted run
+    missing: list[str] = field(default_factory=list)  # gone from disk: these lose their embedding
+    embedded: int = 0          # embedded by this run
+    errors: int = 0            # of those, how many could not be read or embedded
+    applied: bool = False      # the index now uses model_to
+    cancelled: bool = False    # stopped early; what was embedded is kept for the next run
+    dry_run: bool = False
+
+    @property
+    def needed(self) -> bool:
+        """False when the index already uses the model (or has no embeddings to replace)."""
+        return self.model_from is not None and self.model_from != self.model_to
+
+
+@dataclass(frozen=True)
+class Pending:
+    """Ways in which the index lags behind the current settings."""
+    index_model: str | None        # the model the stored embeddings came from, if there are any
+    wanted_model: str | None       # the settings' embedding model, if set
+    stale_ocr: int = 0             # images whose text came from other OCR settings
+
+    @property
+    def model_change(self) -> bool:
+        return bool(self.index_model and self.wanted_model and self.index_model != self.wanted_model)
+
+    def __bool__(self) -> bool:
+        return self.model_change or self.stale_ocr > 0
+
+
+@dataclass(frozen=True)
+class OcrModelChoice:
+    """A recognition model RapidOCR offers, and the parameters that select it."""
+    version: str               # e.g. "PP-OCRv5"
+    model_type: str            # size: tiny, small, mobile, server, ...
+    langs: tuple[str, ...]     # recognition languages this size exists for
 
 
 @dataclass(frozen=True)

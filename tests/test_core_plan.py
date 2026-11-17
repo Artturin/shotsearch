@@ -25,14 +25,15 @@ def write(path, content: bytes = b"x"):
     return path
 
 
-def add_row(con, path, *, ocr_text="", category="screenshot", error=None):
+def add_row(con, path, *, ocr_text="", category="screenshot", error=None, ocr_settings="{}"):
     """Insert an index row matching the file on disk, as a finished index run would."""
     st = path.stat()
     with con:
         con.execute(coredb.UPSERT, {
             "path": str(path), "size": st.st_size, "mtime": st.st_mtime, "hash": indexer.sha256_file(path),
             "width": 1, "height": 1, "ocr_text": ocr_text, "ocr_conf": None, "category": category,
-            "category_score": 0.9, "embedding": None, "error": error, "indexed_at": time.time()})
+            "category_score": 0.9, "embedding": None, "error": error, "indexed_at": time.time(),
+            "ocr_settings": None if error else ocr_settings})
 
 
 def plan_for(con, *roots, **kw):

@@ -5,8 +5,10 @@ from pathlib import Path
 
 from shotsearch.core import categories as _categories
 from shotsearch.core import indexer, search
-from shotsearch.core.config import DEFAULT_CATEGORIES, DEFAULT_MODEL, categories_file, default_db
-from shotsearch.core.db import Database, has_embeddings, set_meta, stored_model
+from shotsearch.core import reembed as _reembed
+from shotsearch.core import settings as _settings
+from shotsearch.core.config import DEFAULT_CATEGORIES, DEFAULT_MODEL, categories_file, config_file, default_db
+from shotsearch.core.db import Database, has_embeddings, ocr_settings_column, set_meta, stored_model
 from shotsearch.core.errors import (
     ModelMismatchError,
     NoEmbeddingsError,
@@ -16,6 +18,7 @@ from shotsearch.core.errors import (
 )
 from shotsearch.core.images import supported_extensions
 from shotsearch.core.models import ModelManager, classify
+from shotsearch.core.settings import Settings, SettingsDiff
 from shotsearch.core.types import (
     CancelToken,
     CategoriesDiff,
@@ -25,10 +28,12 @@ from shotsearch.core.types import (
     IndexOptions,
     IndexPlan,
     IndexReport,
+    Pending,
     ProgressCallback,
     ProgressEvent,
     PrunePlan,
     RecategorizePlan,
+    ReembedReport,
     SearchQuery,
     SearchResult,
     Stage,
@@ -49,10 +54,11 @@ class ShotSearch:
     """
 
     def __init__(self, db_path: Path | None = None, *, models: ModelManager | None = None,
-                 categories_path: Path | None = None):
+                 categories_path: Path | None = None, settings_path: Path | None = None):
         self.db = Database(Path(db_path) if db_path else default_db())
         self.models = models or ModelManager()
         self._categories_path = categories_path
+        self._settings_path = settings_path
 
     @property
     def db_path(self) -> Path:
@@ -62,8 +68,45 @@ class ShotSearch:
     def categories_path(self) -> Path:
         return self._categories_path or categories_file()
 
+    @property
+    def settings_path(self) -> Path:
+        return self._settings_path or config_file()
+
     def close(self):
         self.db.close_all()
+
+    # -- settings ------------------------------------------------------------- #
+
+    def settings(self) -> Settings:
+        """Which models to use: config.json, or the built-in defaults. Raises SettingsError."""
+        return _settings.load_settings(self.settings_path)
+
+    def write_settings(self, settings: Settings, *, dry_run: bool = False) -> SettingsDiff:
+        """Write config.json. Changes nothing in the index: see `pending()` for what then lags behind."""
+        return _settings.write_settings(self.settings_path, settings, dry_run=dry_run)
+
+    def init_settings(self, *, dry_run: bool = False) -> SettingsDiff:
+        """Write a config.json to edit, describing what is in use now. Raises SettingsExistError."""
+        con = self.db.reader()
+        model = (stored_model(con) if has_embeddings(con) else None) or DEFAULT_MODEL
+        return _settings.write_settings(self.settings_path, Settings(embedding_model=model),
+                                        dry_run=dry_run, overwrite=False)
+
+    def ocr_params(self, extra: dict | None = None) -> dict:
+        """The RapidOCR parameters in effect: the settings' `ocr`, overridden by `extra`."""
+        return {**self.settings().ocr, **(extra or {})}
+
+    def pending(self, ocr_params: dict | None = None, settings: Settings | None = None) -> Pending:
+        """How the index lags behind the settings (or behind `settings`, to preview a change):
+        an embedding model waiting for `reembed`, text from other OCR settings."""
+        con = self.db.reader()
+        settings = settings or self.settings()
+        current = _settings.ocr_fingerprint({**settings.ocr, **(ocr_params or {})})
+        column = ocr_settings_column(con)
+        stale = con.execute(f"SELECT count(*) FROM files WHERE {column} IS NOT NULL AND {column} != ?",
+                            (current,)).fetchone()[0]
+        return Pending(index_model=stored_model(con) if has_embeddings(con) else None,
+                       wanted_model=settings.embedding_model, stale_ocr=stale)
 
     # -- reading -------------------------------------------------------------- #
 
@@ -171,13 +214,18 @@ class ShotSearch:
         """
         roots = self._resolve(opts.paths)
         con = self.db.connection(readonly=dry_run)
-        prev = stored_model(con)
-        model = opts.model
-        if model is None:
-            model = prev or DEFAULT_MODEL
-        elif prev and prev != model and has_embeddings(con):
-            raise ModelMismatchError(prev, model)
+        settings = self.settings()
+        prev, embedded = stored_model(con), has_embeddings(con)
+        if opts.model is not None:
+            model = opts.model
+            if prev and prev != model and embedded:
+                raise ModelMismatchError(prev, model)
+        elif prev and embedded:
+            model = prev  # also when the settings ask for another: that takes a reembed(), see pending()
+        else:
+            model = settings.embedding_model or prev or DEFAULT_MODEL
         plan = indexer.make_plan(con, roots, supported_extensions(), opts.retry_errors, opts.force,
+                                 redo_ocr=opts.redo_ocr, ocr_params={**settings.ocr, **(opts.ocr_params or {})},
                                  progress=progress, cancel=cancel)
         plan.model = model
         return plan
@@ -199,6 +247,23 @@ class ShotSearch:
         if dry_run:
             return IndexReport(plan=plan, dry_run=True)
         return self.apply_index(plan, opts, progress=progress, cancel=cancel)
+
+    def reembed(self, model: str | None = None, *, dry_run: bool = False, batch_size: int = 16,
+                jobs: int = 1, progress: ProgressCallback | None = None,
+                cancel: CancelToken | None = None) -> ReembedReport:
+        """Switch the index to another embedding model (default: the settings'), keeping the OCR text.
+
+        New embeddings are staged and replace the old ones only once all are there, so
+        search keeps working meanwhile and a cancelled run is resumed by the next one.
+        """
+        con = self.db.connection(readonly=dry_run)
+        current = stored_model(con) if has_embeddings(con) else None
+        target = model or self.settings().embedding_model or current or DEFAULT_MODEL
+        report = _reembed.reembed(con, self.models, self.categories(), target, dry_run=dry_run,
+                                  batch_size=batch_size, jobs=jobs, progress=progress, cancel=cancel)
+        if report.applied and report.model_from:
+            self.models.unload(report.model_from)  # nothing uses it any more
+        return report
 
     def prune(self, paths: list[str | Path] | None = None, *, dry_run: bool = False) -> PrunePlan:
         """Drop index entries whose file is gone (under `paths`, or anywhere). Analyses nothing."""

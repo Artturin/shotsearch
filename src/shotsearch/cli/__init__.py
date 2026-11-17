@@ -46,6 +46,7 @@ from shotsearch.core import (
     default_jobs,
 )
 
+DEVICE_HELP = "torch device: auto, cpu, cuda (default: config.json, else auto)"
 GUI_MISSING = ("the GUI needs PySide6, which is not installed. Install the `gui` extra: "
                "`uv sync --extra gui`, or `pip install 'shotsearch[gui]'`")
 
@@ -54,7 +55,8 @@ def error_message(e: ShotsearchError) -> str:
     """Core errors in the CLI's words (flags and subcommands the core knows nothing about)."""
     if isinstance(e, ModelMismatchError):
         return (f"index was built with {e.stored}; mixing embedding models breaks search. "
-                f"Use --model {e.stored}, or start a new index with --db.")
+                f"Use --model {e.stored}, switch the index with `{PROG} reembed --model {e.requested}`, "
+                "or start a new index with --db.")
     if isinstance(e, EmptyQueryError):
         return "give a query, a --category, or both"
     if isinstance(e, NoEmbeddingsError):
@@ -72,9 +74,12 @@ def on_model_status(status: ModelStatus):
 
 
 def open_app(args) -> ShotSearch:
-    models = ModelManager(device=getattr(args, "device", "auto"), download_progress=True)
+    """The index and models for this run. Opens nothing yet, but reads config.json (for the device)."""
+    models = ModelManager(download_progress=True)
     models.subscribe(on_model_status)
-    return ShotSearch(args.db, models=models)
+    app = ShotSearch(args.db, models=models)
+    models.set_device(getattr(args, "device", None) or app.settings().device)  # flag, else config.json
+    return app
 
 
 def warn_if_categories_stale(app: ShotSearch):
@@ -82,21 +87,33 @@ def warn_if_categories_stale(app: ShotSearch):
         warn(f"categories have changed since images were labelled; run `{PROG} recategorize`")
 
 
+def warn_if_pending(app: ShotSearch, ocr_params: dict | None = None, ocr: bool = True):
+    """Say what in the index lags behind config.json: the embedding model, the OCR settings."""
+    pending = app.pending(ocr_params)
+    if pending.model_change:
+        warn(f"index uses {pending.index_model} but config.json asks for {pending.wanted_model}; "
+             f"run `{PROG} reembed`")
+    if ocr and pending.stale_ocr:
+        warn(f"{pending.stale_ocr} image(s) have text from other OCR settings; "
+             f"redo them with `{PROG} index --redo-ocr`")
+
+
 # --------------------------------------------------------------------------- #
 # commands
 # --------------------------------------------------------------------------- #
 
-class AnalyseProgress:
-    """Turns the core's progress events into the terminal progress line."""
+class StageProgress:
+    """Turns the core's progress events for one stage into the terminal progress line."""
 
-    def __init__(self):
+    def __init__(self, stage: Stage = Stage.ANALYSE, label: str = "analysing"):
+        self.stage, self.label = stage, label
         self.progress: Progress | None = None
 
     def __call__(self, event: ProgressEvent):
-        if event.stage is not Stage.ANALYSE:
+        if event.stage is not self.stage:
             return
         if self.progress is None:
-            self.progress = Progress(event.total, "analysing")
+            self.progress = Progress(event.total, self.label)
         if event.current:
             self.progress.step(event.path)
 
@@ -107,10 +124,11 @@ class AnalyseProgress:
 
 def cmd_index(app: ShotSearch, args):
     opts = IndexOptions(paths=args.paths, keep_missing=args.keep_missing, retry_errors=args.retry_errors,
-                        force=args.force, no_ocr=args.no_ocr, ocr_params=args.ocr_params, model=args.model,
-                        batch_size=args.batch_size, jobs=args.jobs)
+                        force=args.force, redo_ocr=args.redo_ocr, no_ocr=args.no_ocr, ocr_params=args.ocr_params,
+                        model=args.model, batch_size=args.batch_size, jobs=args.jobs)
     plan = app.plan_index(opts, dry_run=args.dry_run)
     warn_if_categories_stale(app)
+    warn_if_pending(app, args.ocr_params, ocr=not (args.redo_ocr or args.force))
     for message in plan.warnings:
         warn(message)
     print_plan(plan, args.dry_run, args.keep_missing, args.verbose)
@@ -118,7 +136,7 @@ def cmd_index(app: ShotSearch, args):
         if plan.analyse:
             print(f"  would load OCR + {plan.model} and analyse {len(plan.analyse)} image(s)")
         return 0
-    progress = AnalyseProgress()
+    progress = StageProgress()
     report = app.apply_index(plan, opts, progress=progress)
     progress.done()
     if report.errors:
@@ -204,6 +222,7 @@ def cmd_stats(app: ShotSearch, args):
     for path, error in st.error_files:
         print(f"  {tilde(path)}: {error}")
     warn_if_categories_stale(app)
+    warn_if_pending(app)
     return 0
 
 
@@ -231,6 +250,57 @@ def cmd_categories(app: ShotSearch, args):
     print(f"categories ({src}):")
     for name, prompt in app.categories().items():
         print(f"  {name:<14} {prompt}")
+    return 0
+
+
+def cmd_reembed(app: ShotSearch, args):
+    progress = StageProgress(Stage.REEMBED, "embedding")
+    report = app.reembed(args.model, dry_run=args.dry_run, batch_size=args.batch_size, jobs=args.jobs,
+                         progress=progress)
+    progress.done()
+    prefix = "[dry-run] " if args.dry_run else ""
+    if not report.needed:
+        why = (f"the index already uses {report.model_to}" if report.model_from
+               else f"the index has no embeddings yet; the next `index` uses {report.model_to}")
+        print(f"{prefix}nothing to re-embed: {why}")
+        return 0
+    if args.dry_run:
+        print(f"{prefix}re-embed {report.model_from} -> {report.model_to}:")
+        print(f"  {report.to_embed:6} image(s) to embed")
+        print(f"  {report.staged:6} already embedded by an interrupted run")
+        print(f"  {len(report.missing):6} missing from disk (lose their embedding; still found by text)")
+        for path in report.missing:
+            print(f"  missing  {tilde(path)}")
+        return 0
+    reused = f", {report.staged} more from an interrupted run" if report.staged else ""
+    print(f"index now uses {report.model_to}: embedded {report.embedded} image(s){reused}")
+    if report.missing:
+        warn(f"{len(report.missing)} image(s) are missing from disk and have no embedding now; "
+             f"`{PROG} index` drops them")
+    if report.errors:
+        warn(f"{report.errors} image(s) could not be embedded; see them with `{PROG} reembed -n` after fixing")
+    return 0
+
+
+def cmd_config(app: ShotSearch, args):
+    p = app.settings_path
+    if args.init:
+        app.init_settings(dry_run=args.dry_run)
+        if args.dry_run:
+            print(f"[dry-run] would write the current settings to {p}")
+        else:
+            print(f"wrote {p}; edit it, then see `{PROG} stats` for what needs redoing")
+        return 0
+    settings = app.settings()
+    pending = app.pending()
+    src = str(p) if p.exists() else "built-in defaults"
+    print(f"settings ({src}):")
+    print(f"  embedding model  {settings.embedding_model or f'(not set: the index decides, else {DEFAULT_MODEL})'}")
+    print(f"  device           {settings.device}")
+    print(f"  ocr              {json.dumps(settings.ocr, ensure_ascii=False) if settings.ocr else '(RapidOCR defaults)'}")
+    print(f"index ({args.db}):")
+    print(f"  embedding model  {pending.index_model or '-'}")
+    warn_if_pending(app)
     return 0
 
 
@@ -290,11 +360,15 @@ def build_parser():
     p.add_argument("--retry-errors", action="store_true", help="re-analyse images that failed before")
     p.add_argument("--force", action="store_true",
                    help="re-analyse every image under the paths (e.g. after indexing with --no-ocr)")
+    p.add_argument("--redo-ocr", action="store_true",
+                   help="re-analyse the images whose text came from other OCR settings than the current ones")
     p.add_argument("--no-ocr", action="store_true", help="skip OCR (embeddings/categories only)")
     p.add_argument("--ocr-params", metavar="JSON", type=json_object,
-                   help='extra RapidOCR params, e.g. \'{"Global.max_side_len": 4000}\'')
-    p.add_argument("--model", default=None, help=f"embedding model (default: {DEFAULT_MODEL})")
-    p.add_argument("--device", default="auto", help="torch device: auto, cpu, cuda (default: auto)")
+                   help='extra RapidOCR params, e.g. \'{"Global.max_side_len": 4000}\' '
+                        "(on top of \"ocr\" in config.json)")
+    p.add_argument("--model", default=None,
+                   help=f"embedding model (default: the index's, else config.json, else {DEFAULT_MODEL})")
+    p.add_argument("--device", default=None, help=DEVICE_HELP)
     p.add_argument("--batch-size", type=positive_int, default=16, help="images per embedding batch")
     p.add_argument("-j", "--jobs", type=positive_int, default=default_jobs(),
                    help="images loaded and OCR'd in parallel (default: %(default)s)")
@@ -312,7 +386,7 @@ def build_parser():
         p.add_argument("--min-sim", type=float, metavar="X",
                        help="drop embedding matches with cosine similarity below X "
                             "(see \"similarity\" in --json output to pick a value)")
-        p.add_argument("--device", default="auto")
+        p.add_argument("--device", default=None, help=DEVICE_HELP)
         if name == "search":
             out = p.add_mutually_exclusive_group()
             out.add_argument("--paths", action="store_true", help="print paths only")
@@ -329,13 +403,27 @@ def build_parser():
 
     p = sub.add_parser("recategorize", help="re-run categories from stored embeddings (fast)")
     p.add_argument("-n", "--dry-run", action="store_true")
-    p.add_argument("--device", default="auto")
+    p.add_argument("--device", default=None, help=DEVICE_HELP)
     p.set_defaults(func=cmd_recategorize)
 
     p = sub.add_parser("categories", help="list categories, or --init a categories.json to edit")
     p.add_argument("--init", action="store_true")
     p.add_argument("-n", "--dry-run", action="store_true")
     p.set_defaults(func=cmd_categories)
+
+    p = sub.add_parser("reembed", help="switch the index to another embedding model, keeping the OCR text")
+    p.add_argument("-n", "--dry-run", action="store_true", help="show what would be embedded; write nothing")
+    p.add_argument("--model", default=None, help="the model to switch to (default: config.json)")
+    p.add_argument("--device", default=None, help=DEVICE_HELP)
+    p.add_argument("--batch-size", type=positive_int, default=16, help="images per embedding batch")
+    p.add_argument("-j", "--jobs", type=positive_int, default=default_jobs(),
+                   help="images loaded in parallel (default: %(default)s)")
+    p.set_defaults(func=cmd_reembed)
+
+    p = sub.add_parser("config", help="show the settings (models, device), or --init a config.json to edit")
+    p.add_argument("--init", action="store_true")
+    p.add_argument("-n", "--dry-run", action="store_true")
+    p.set_defaults(func=cmd_config)
 
     p = sub.add_parser("prune", help="drop index entries whose file is gone (index does this too, "
                                      "and also recognises moved files)")
@@ -345,7 +433,7 @@ def build_parser():
     p.set_defaults(func=cmd_prune)
 
     p = sub.add_parser("gui", help="open the graphical interface (needs the `gui` extra)")
-    p.add_argument("--device", default="auto", help="torch device: auto, cpu, cuda (default: auto)")
+    p.add_argument("--device", default=None, help=DEVICE_HELP)
     p.set_defaults(func=cmd_gui)
     return ap
 
@@ -353,8 +441,9 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
 
-    app = open_app(args)  # opens nothing yet: connections and models are created on first use
+    app = None
     try:
+        app = open_app(args)  # no connection or model yet: those are created on first use
         return args.func(app, args)
     except ShotsearchError as e:
         die(error_message(e))
@@ -366,7 +455,8 @@ def main(argv=None):
         os.dup2(devnull, sys.stdout.fileno())
         return 141
     finally:
-        app.close()
+        if app is not None:
+            app.close()
 
 
 if __name__ == "__main__":

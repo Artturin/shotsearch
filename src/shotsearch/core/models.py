@@ -9,8 +9,8 @@ import threading
 from collections.abc import Callable
 from typing import Protocol
 
-from shotsearch.core.errors import MissingDependencyError
-from shotsearch.core.types import ModelState, ModelStatus
+from shotsearch.core.errors import MissingDependencyError, SettingsError
+from shotsearch.core.types import ModelState, ModelStatus, OcrModelChoice
 
 
 class EmbedderLike(Protocol):
@@ -22,6 +22,27 @@ class EmbedderLike(Protocol):
     def texts(self, texts: list[str]): ...
 
 
+def rapidocr_params(params: dict | None) -> dict:
+    """Parameters as RapidOCR accepts them. It insists on its own enum objects for the values
+    that pick a model, where a config file or the command line can only hold their names."""
+    try:
+        from rapidocr.utils.typings import EngineType, ModelType, OCRVersion, TaskType
+    except ImportError as e:
+        raise MissingDependencyError("ocr", "rapidocr is not installed") from e
+    enums = {"engine_type": EngineType, "model_type": ModelType, "ocr_version": OCRVersion, "task_type": TaskType}
+    out = {}
+    for key, value in (params or {}).items():
+        enum = enums.get(key.rsplit(".", 1)[-1])
+        if enum is not None and isinstance(value, str):
+            try:
+                value = enum(value)
+            except ValueError:
+                choices = ", ".join(member.value for member in enum)
+                raise SettingsError(f"OCR setting {key}: {value!r} is not one of {choices}") from None
+        out[key] = value
+    return out
+
+
 class OCR:
     def __init__(self, params: dict | None = None, threads: int | None = None):
         try:
@@ -31,8 +52,11 @@ class OCR:
         base = {"Global.log_level": "error"}
         if threads:
             base["EngineConfig.onnxruntime.intra_op_num_threads"] = threads
-        base.update(params or {})
-        self.engine = RapidOCR(params=base)
+        base.update(rapidocr_params(params))
+        try:
+            self.engine = RapidOCR(params=base)
+        except (ValueError, TypeError, KeyError) as e:  # an unknown key, or a model that does not exist
+            raise SettingsError(f"RapidOCR does not accept the OCR settings: {e}") from e
 
     def __call__(self, image) -> tuple[str, float | None]:
         import numpy as np
@@ -206,3 +230,81 @@ class ModelManager:
     def is_loaded(self, model_name: str) -> bool:
         with self._load_lock:
             return model_name in self._embedders
+
+    def set_device(self, device: str):
+        """Use another torch device from now on. Loaded embedding models are dropped and load
+        again, on the new device, when next needed."""
+        with self._load_lock:
+            if device == self.device:
+                return
+            self.device = device
+            self._embedders.clear()
+        self._set_status(ModelStatus())
+
+    def unload(self, model_name: str):
+        """Forget a loaded embedding model, e.g. after the index was switched to another one."""
+        with self._load_lock:
+            if self._embedders.pop(model_name, None) is None:
+                return
+            remaining = next(iter(self._embedders), None)
+        self._set_status(ModelStatus(ModelState.READY, remaining) if remaining else ModelStatus())
+
+
+# --------------------------------------------------------------------------- #
+# which OCR models there are
+# --------------------------------------------------------------------------- #
+
+def available_ocr_models() -> list[OcrModelChoice]:
+    """The recognition models RapidOCR can use, read from its own model list (no heavy imports).
+
+    Only the one RapidOCR ships with is on disk; it downloads any other on first use.
+    Empty if RapidOCR or its model list cannot be found.
+    """
+    return [OcrModelChoice(version, size, langs)
+            for version, tasks in _ocr_routes().items()
+            for size, langs in _sizes(tasks.get("rec")).items()]
+
+
+def ocr_model_params(version: str, model_type: str, lang: str) -> dict:
+    """RapidOCR parameters that select this recognition model and a detection model to go with it."""
+    params = {"Rec.ocr_version": version, "Rec.model_type": model_type, "Rec.lang_type": lang}
+    det = _sizes(_ocr_routes().get(version, {}).get("det"))
+    if det:
+        # detection models come in fewer sizes and languages than recognition models
+        size = model_type if model_type in det else next(iter(det))
+        langs = det[size]
+        det_lang = lang if lang in langs else "multi" if "multi" in langs else langs[0]
+        params.update({"Det.ocr_version": version, "Det.model_type": size, "Det.lang_type": det_lang})
+    return params
+
+
+def _ocr_routes() -> dict:
+    import importlib.util
+    from pathlib import Path
+    try:
+        import yaml
+        spec = importlib.util.find_spec("rapidocr")  # locates the package without importing it
+        if spec is None or not spec.submodule_search_locations:
+            return {}
+        text = (Path(next(iter(spec.submodule_search_locations))) / "default_models.yaml").read_text(encoding="utf-8")
+        routes = yaml.safe_load(text).get("model_routes") or {}
+    except Exception:  # noqa: BLE001 - another RapidOCR layout: frontends then offer free-form params only
+        return {}
+    return {version: tasks for version, tasks in routes.items()
+            if isinstance(tasks, dict) and not version.startswith("_")}
+
+
+def _sizes(task) -> dict[str, tuple[str, ...]]:
+    """{model size: languages} for one task ("det" or "rec") of one OCR version."""
+    out: dict[str, tuple[str, ...]] = {}
+    for size, entries in (task or {}).items():
+        if not isinstance(entries, list):
+            continue  # "aliases" and the like
+        langs: list[str] = []
+        for entry in entries:
+            for lang in entry.get("supported_langs") or [entry.get("lang")]:
+                if lang and str(lang) not in langs:
+                    langs.append(str(lang))
+        if langs:
+            out[str(size)] = tuple(langs)
+    return out

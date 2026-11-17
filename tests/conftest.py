@@ -17,17 +17,23 @@ DIM = 8
 
 class StubEmbedder:
     """Deterministic fake vectors: axis 0/1/2 is how red/green/blue an image is, and a text
-    lands on the axis of each colour word it contains. Other text hashes onto the spare axes."""
+    lands on the axis of each colour word it contains. Other text hashes onto the spare axes.
+
+    A model whose name ends in "v2" lays the same information out differently (reversed, and
+    two dimensions longer), like a different checkpoint: its vectors only match its own.
+    """
     scale = 10.0
 
     def __init__(self, name="stub/model", device="cpu"):
         self.name, self.device = name, device
         self.text_calls = 0
         self.image_calls = 0
+        self.images_embedded = 0
 
-    @staticmethod
-    def _unit(v):
+    def _unit(self, v):
         v = np.asarray(v, dtype=np.float32)
+        if self.name.endswith("v2"):
+            v = np.concatenate([v[::-1], np.zeros(2, dtype=np.float32)])
         n = np.linalg.norm(v)
         return v / n if n else v
 
@@ -47,6 +53,7 @@ class StubEmbedder:
 
     def images(self, images):
         self.image_calls += 1
+        self.images_embedded += len(images)
         out = []
         for im in images:
             r, g, b = (float(c) for c in np.asarray(im.convert("RGB")).reshape(-1, 3).mean(axis=0))
@@ -82,12 +89,13 @@ class Stubs:
 
     def __init__(self):
         self.embedder_loads = 0
-        self.embedder: StubEmbedder | None = None
+        self.embedder: StubEmbedder | None = None  # the one built last
+        self.embedders: dict[str, StubEmbedder] = {}
         self.ocr = StubOCR()
 
     def make_embedder(self, name, device):
         self.embedder_loads += 1
-        self.embedder = StubEmbedder(name, device)
+        self.embedder = self.embedders[name] = StubEmbedder(name, device)
         return self.embedder
 
     def make_ocr(self, params=None, threads=None):
@@ -108,6 +116,12 @@ def make_image(path, colour="red", size=(8, 8)):
 CATEGORIES = {"reddish": "a red picture", "greenish": "a green picture", "bluish": "a blue picture"}
 
 
+@pytest.fixture(autouse=True)
+def no_user_config(monkeypatch, tmp_path):
+    """Tests never read (or write) the real ~/.config/shotsearch."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+
+
 @pytest.fixture
 def stubs():
     return Stubs()
@@ -120,7 +134,8 @@ def app(tmp_path, stubs):
     cats.parent.mkdir()
     import json
     cats.write_text(json.dumps(CATEGORIES))
-    app = ShotSearch(tmp_path / "db" / "index.db", models=stubs.manager(), categories_path=cats)
+    app = ShotSearch(tmp_path / "db" / "index.db", models=stubs.manager(), categories_path=cats,
+                     settings_path=cats.with_name("config.json"))
     yield app
     app.close()
 

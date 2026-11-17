@@ -30,7 +30,18 @@ CREATE TABLE IF NOT EXISTS files(
     category_score REAL,
     embedding      BLOB,
     error          TEXT,
-    indexed_at     REAL
+    indexed_at     REAL,
+    ocr_settings   TEXT  -- settings.ocr_fingerprint() of the OCR run behind ocr_text; NULL: no OCR was run
+);
+-- Embeddings from a model the index is being switched to. They wait here, one row per distinct
+-- file content, until every image is done; then they replace files.embedding in one transaction.
+CREATE TABLE IF NOT EXISTS reembed(
+    hash           TEXT PRIMARY KEY,
+    model          TEXT NOT NULL,
+    embedding      BLOB,
+    category       TEXT,
+    category_score REAL,
+    error          TEXT
 );
 CREATE INDEX IF NOT EXISTS files_hash ON files(hash);
 CREATE INDEX IF NOT EXISTS files_category ON files(category);
@@ -55,23 +66,28 @@ END;
 
 UPSERT = """
 INSERT INTO files(path, size, mtime, hash, width, height, ocr_text, ocr_conf, description,
-                  category, category_score, embedding, error, indexed_at)
+                  category, category_score, embedding, error, indexed_at, ocr_settings)
 VALUES(:path, :size, :mtime, :hash, :width, :height, :ocr_text, :ocr_conf, '',
-       :category, :category_score, :embedding, :error, :indexed_at)
+       :category, :category_score, :embedding, :error, :indexed_at, :ocr_settings)
 ON CONFLICT(path) DO UPDATE SET
     size=excluded.size, mtime=excluded.mtime, hash=excluded.hash, width=excluded.width,
     height=excluded.height, ocr_text=excluded.ocr_text, ocr_conf=excluded.ocr_conf,
     description='', category=excluded.category, category_score=excluded.category_score,
-    embedding=excluded.embedding, error=excluded.error, indexed_at=excluded.indexed_at
+    embedding=excluded.embedding, error=excluded.error, indexed_at=excluded.indexed_at,
+    ocr_settings=excluded.ocr_settings
 """
 
 COPY = """
 INSERT INTO files(path, size, mtime, hash, width, height, ocr_text, ocr_conf, description,
-                  category, category_score, embedding, error, indexed_at)
+                  category, category_score, embedding, error, indexed_at, ocr_settings)
 SELECT ?, ?, ?, hash, width, height, ocr_text, ocr_conf, description,
-       category, category_score, embedding, error, ?
+       category, category_score, embedding, error, ?, ocr_settings
 FROM files WHERE id=?
 """
+
+# What a row's ocr_settings is taken to be in an index from before the column existed:
+# RapidOCR as shipped ("{}") for every image that was analysed. The migration writes the same.
+LEGACY_OCR_SETTINGS = "CASE WHEN error IS NULL THEN '{}' END"
 
 
 def connect(db_path: Path, readonly: bool = False) -> sqlite3.Connection:
@@ -94,8 +110,38 @@ def connect(db_path: Path, readonly: bool = False) -> sqlite3.Connection:
         con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
+        _migrate(con)
     con.row_factory = sqlite3.Row
     return con
+
+
+def has_column(con, table: str, column: str) -> bool:
+    return any(row[1] == column for row in con.execute(f"PRAGMA table_info({table})"))
+
+
+def has_table(con, table: str) -> bool:
+    return bool(con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
+
+
+def ocr_settings_column(con) -> str:
+    """SQL for a row's ocr_settings; works on an index that has not been migrated yet (read-only use)."""
+    return "ocr_settings" if has_column(con, "files", "ocr_settings") else LEGACY_OCR_SETTINGS
+
+
+def _migrate(con):
+    """Bring an index made by an older version up to the current schema. Read-write connections only."""
+    if has_column(con, "files", "ocr_settings"):
+        return
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        if not has_column(con, "files", "ocr_settings"):  # another process may have just done it
+            con.execute("ALTER TABLE files ADD COLUMN ocr_settings TEXT")
+            con.execute(f"UPDATE files SET ocr_settings = {LEGACY_OCR_SETTINGS}")
+        con.execute("COMMIT")
+    except BaseException:
+        if con.in_transaction:
+            con.execute("ROLLBACK")
+        raise
 
 
 class Database:

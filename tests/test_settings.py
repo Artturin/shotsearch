@@ -1,0 +1,443 @@
+"""Configurable models: config.json, switching the embedding model (re-embed), OCR settings."""
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+from conftest import make_image
+from test_core import dump, names, opts
+
+from shotsearch import cli
+from shotsearch.core import (
+    DEFAULT_MODEL,
+    CancelToken,
+    ModelManager,
+    ModelMismatchError,
+    ModelState,
+    SearchMode,
+    SearchQuery,
+    Settings,
+    SettingsError,
+    SettingsExistError,
+    Stage,
+    available_ocr_models,
+    ocr_fingerprint,
+    ocr_model_params,
+)
+from shotsearch.core import db as coredb
+
+V2 = "stub/model-v2"
+OLD_SCHEMA_FILES = """
+CREATE TABLE files(
+    id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, size INTEGER, mtime REAL, hash TEXT, width INTEGER,
+    height INTEGER, ocr_text TEXT NOT NULL DEFAULT '', ocr_conf REAL, description TEXT NOT NULL DEFAULT '',
+    category TEXT, category_score REAL, embedding BLOB, error TEXT, indexed_at REAL);
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+def embedding_sizes(app):
+    con = sqlite3.connect(app.db_path)
+    try:
+        return {len(row[0]) // 4 for row in con.execute("SELECT embedding FROM files WHERE embedding IS NOT NULL")}
+    finally:
+        con.close()
+
+
+# --------------------------------------------------------------------------- #
+# the settings file
+# --------------------------------------------------------------------------- #
+
+def test_settings_default_without_a_file(app):
+    assert not app.settings_path.exists()
+    assert app.settings() == Settings(embedding_model=None, device="auto", ocr={})
+    assert not app.pending()
+
+
+def test_write_settings_dry_run_then_write(app):
+    new = Settings(embedding_model=V2, device="cpu", ocr={"Rec.lang_type": "korean"})
+    diff = app.write_settings(new, dry_run=True)
+    assert diff.dry_run and not diff.existed and diff.has_changes
+    assert diff.changed == {"embedding_model": (None, V2), "device": ("auto", "cpu"),
+                            "ocr": ({}, {"Rec.lang_type": "korean"})}
+    assert not app.settings_path.exists()
+
+    app.write_settings(new)
+    assert app.settings() == new
+    assert json.loads(app.settings_path.read_text()) == {
+        "embedding_model": V2, "device": "cpu", "ocr": {"Rec.lang_type": "korean"}}
+    again = app.write_settings(new, dry_run=True)
+    assert again.existed and not again.has_changes
+    assert app.write_settings(Settings(device="cpu"), dry_run=True).changed.keys() == {"embedding_model", "ocr"}
+
+
+def test_init_settings_describes_what_is_in_use(app, pics):
+    app.index(opts(pics, model="stub/model"))
+    assert not app.init_settings(dry_run=True).existed and not app.settings_path.exists()
+    app.init_settings()
+    assert app.settings() == Settings(embedding_model="stub/model")  # the index's model, not the default
+    assert not app.pending()
+    with pytest.raises(SettingsExistError):
+        app.init_settings()
+
+
+@pytest.mark.parametrize("content", ["{broken", "[]", '{"device": ""}', '{"embedding_model": 3}', '{"ocr": []}',
+                                     '{"modle": "x"}'])
+def test_invalid_settings_file(app, content):
+    app.settings_path.write_text(content)
+    with pytest.raises(SettingsError) as e:
+        app.settings()
+    assert str(app.settings_path) in str(e.value)
+
+
+def test_partial_settings_file_keeps_the_other_defaults(app):
+    app.settings_path.write_text('{"device": "cpu"}')
+    assert app.settings() == Settings(device="cpu")
+
+
+# --------------------------------------------------------------------------- #
+# embedding model
+# --------------------------------------------------------------------------- #
+
+def test_new_index_uses_the_configured_model(app, pics, stubs):
+    assert app.index(opts(pics), dry_run=True).plan.model == DEFAULT_MODEL
+    app.write_settings(Settings(embedding_model=V2))
+    assert app.index(opts(pics)).plan.model == V2
+    assert app.stats().model == V2 and list(stubs.embedders) == [V2]
+
+
+def test_configured_model_differing_from_the_index_is_pending_not_an_error(app, pics, stubs):
+    app.index(opts(pics))
+    app.write_settings(Settings(embedding_model=V2))
+    pending = app.pending()
+    assert pending.model_change and (pending.index_model, pending.wanted_model) == (DEFAULT_MODEL, V2)
+
+    make_image(pics / "new.png", "blue", (30, 30))
+    report = app.index(opts(pics))  # still works, with the index's own model: nothing gets mixed
+    assert report.plan.model == DEFAULT_MODEL and report.analysed == 1
+    assert embedding_sizes(app) == {8} and list(stubs.embedders) == [DEFAULT_MODEL]
+    with pytest.raises(ModelMismatchError):
+        app.index(opts(pics, model=V2), dry_run=True)  # asked for explicitly: cannot be done silently
+
+
+def test_reembed_dry_run_then_apply(app, pics, stubs):
+    app.index(opts(pics))
+    app.write_settings(Settings(embedding_model=V2))
+    before = dump(app.db_path)
+
+    plan = app.reembed(dry_run=True)
+    assert plan.dry_run and plan.needed and not plan.applied
+    assert (plan.model_from, plan.model_to, plan.to_embed, plan.staged, plan.missing) == (DEFAULT_MODEL, V2, 5, 0, [])
+    assert dump(app.db_path) == before and list(stubs.embedders) == [DEFAULT_MODEL]
+
+    events = []
+    report = app.reembed(progress=events.append, batch_size=2, jobs=2)
+    assert report.applied and not report.cancelled and (report.embedded, report.errors) == (5, 0)
+    assert [e.current for e in events if e.stage is Stage.REEMBED] == [0, 1, 2, 3, 4, 5]
+    assert app.stats().model == V2 and embedding_sizes(app) == {10}
+    assert not app.pending().model_change
+
+    # everything but embeddings and the model is as it was
+    after = dump(app.db_path)
+    assert [row[:12] + row[13:] for row in after[0]] == [row[:12] + row[13:] for row in before[0]]  # 12: embedding
+    assert names(app.search(SearchQuery("green", SearchMode.SEMANTIC, limit=1))) == ["green.png"]  # with the new model
+    assert names(app.search(SearchQuery("green picture", SearchMode.TEXT))) == ["green.png"]
+    assert not app.models.is_loaded(DEFAULT_MODEL) and app.models.is_loaded(V2)  # the old one was unloaded
+    assert stubs.ocr.calls == 5  # no OCR was repeated
+
+    again = app.reembed()
+    assert not again.needed and not again.applied and again.to_embed == 0
+
+
+def test_reembed_embeds_duplicates_once_and_reports_missing_files(app, pics, stubs):
+    (pics / "red1-copy.png").write_bytes((pics / "red1.png").read_bytes())
+    app.index(opts(pics))
+    (pics / "blue.png").unlink()
+    (pics / "red1.png").unlink()  # its copy still has the content
+    plan = app.reembed(V2, dry_run=True)
+    assert plan.to_embed == 4 and plan.missing == [str(pics / "blue.png")]
+
+    report = app.reembed(V2)
+    assert report.applied and report.embedded == 4 and report.missing == [str(pics / "blue.png")]
+    assert stubs.embedders[V2].images_embedded == 4
+    con = sqlite3.connect(app.db_path)
+    have = dict(con.execute("SELECT path, embedding IS NOT NULL FROM files"))
+    con.close()
+    assert not have[str(pics / "blue.png")] and have[str(pics / "red1.png")] and have[str(pics / "red1-copy.png")]
+    assert names(app.search(SearchQuery("blue picture", SearchMode.TEXT))) == ["blue.png"]  # still found by text
+    assert "blue.png" not in names(app.search(SearchQuery("blue", SearchMode.SEMANTIC)))
+    assert app.get_image(pics / "blue.png").category == "bluish"  # keeps the label it had
+
+
+def test_cancelled_reembed_changes_nothing_visible_and_resumes(app, pics, stubs):
+    app.index(opts(pics))
+    token = CancelToken()
+
+    def progress(event):
+        if event.stage is Stage.REEMBED and event.current == 3:  # in the second batch of two
+            token.cancel()
+
+    report = app.reembed(V2, batch_size=2, jobs=1, progress=progress, cancel=token)
+    assert report.cancelled and not report.applied and report.embedded == 2
+    assert app.stats().model == DEFAULT_MODEL and embedding_sizes(app) == {8}  # search still on the old model
+    assert names(app.search(SearchQuery("green", SearchMode.SEMANTIC, limit=1))) == ["green.png"]
+
+    plan = app.reembed(V2, dry_run=True)
+    assert (plan.staged, plan.to_embed) == (2, 3)
+    report = app.reembed(V2, batch_size=2, jobs=1)
+    assert report.applied and (report.staged, report.embedded) == (2, 3)
+    assert stubs.embedders[V2].images_embedded == 5  # nothing was embedded twice
+    assert app.stats().model == V2 and embedding_sizes(app) == {10}
+    assert names(app.search(SearchQuery("green", SearchMode.SEMANTIC, limit=1))) == ["green.png"]
+
+
+def test_interrupted_reembed_is_discarded_for_another_target(app, pics):
+    app.index(opts(pics))
+    token = CancelToken()
+    app.reembed(V2, batch_size=2, jobs=1, cancel=token,
+                progress=lambda e: token.cancel() if e.stage is Stage.REEMBED and e.current == 3 else None)
+    assert app.reembed(V2, dry_run=True).staged == 2
+    assert app.reembed("stub/other", dry_run=True).staged == 0   # staged work is for V2 only
+    assert not app.reembed(DEFAULT_MODEL).needed                 # back to the current model: drop it
+    assert app.reembed(V2, dry_run=True).staged == 0
+
+
+def test_reembed_without_embeddings_is_not_needed(app):
+    report = app.reembed(V2)
+    assert not report.needed and not report.applied and report.model_from is None
+
+
+def test_model_manager_device_change_and_unload(stubs):
+    manager = stubs.manager()
+    first = manager.embedder("m")
+    assert first.device == "cpu"
+    manager.set_device("cpu")
+    assert manager.embedder("m") is first  # unchanged device: nothing reloads
+    manager.set_device("cuda")
+    assert manager.status.state is ModelState.NOT_LOADED
+    second = manager.embedder("m")
+    assert second is not first and second.device == "cuda"
+    manager.unload("m")
+    assert not manager.is_loaded("m") and manager.status.state is ModelState.NOT_LOADED
+    manager.unload("never-loaded")
+
+
+# --------------------------------------------------------------------------- #
+# OCR settings
+# --------------------------------------------------------------------------- #
+
+def ocr_settings_of(app):
+    con = sqlite3.connect(app.db_path)
+    try:
+        return {Path(p).name: v for p, v in con.execute("SELECT path, ocr_settings FROM files")}
+    finally:
+        con.close()
+
+
+def test_ocr_fingerprint_ignores_what_does_not_change_the_text():
+    assert ocr_fingerprint(None) == ocr_fingerprint({}) == "{}"
+    assert ocr_fingerprint({"EngineConfig.onnxruntime.intra_op_num_threads": 2, "Global.log_level": "error"}) == "{}"
+    assert ocr_fingerprint({"b": 1, "a": 2}) == ocr_fingerprint({"a": 2, "b": 1}) != "{}"
+
+
+def test_ocr_settings_are_recorded_and_stale_text_is_redone_on_request(app, pics, stubs):
+    app.index(opts(pics))
+    assert set(ocr_settings_of(app).values()) == {"{}"} and stubs.ocr.params is None
+    korean = {"Rec.lang_type": "korean"}
+    app.write_settings(Settings(ocr=korean))
+    assert app.pending().stale_ocr == 5
+
+    make_image(pics / "new.png", "blue", (30, 30))
+    report = app.index(opts(pics))  # a normal run only analyses the new image, with the new settings
+    assert report.analysed == 1 and stubs.ocr.params == korean
+    assert ocr_settings_of(app)["new.png"] == ocr_fingerprint(korean)
+    assert app.pending().stale_ocr == 5
+
+    assert len(app.index(opts(pics, redo_ocr=True), dry_run=True).plan.analyse) == 5
+    assert app.pending().stale_ocr == 5  # the dry run redid nothing
+    assert app.index(opts(pics, redo_ocr=True)).analysed == 5
+    assert set(ocr_settings_of(app).values()) == {ocr_fingerprint(korean)} and not app.pending()
+    assert app.index(opts(pics, redo_ocr=True)).analysed == 0
+
+
+def test_run_ocr_params_go_on_top_of_the_settings(app, pics, stubs):
+    app.write_settings(Settings(ocr={"Rec.lang_type": "korean", "Global.max_side_len": 1000}))
+    extra = {"Global.max_side_len": 4000}
+    app.index(opts(pics, ocr_params=extra))
+    merged = {"Rec.lang_type": "korean", "Global.max_side_len": 4000}
+    assert stubs.ocr.params == merged and set(ocr_settings_of(app).values()) == {ocr_fingerprint(merged)}
+    assert app.pending().stale_ocr == 5 and app.pending(extra).stale_ocr == 0
+
+
+def test_images_indexed_without_ocr_or_that_failed_are_never_stale(app, pics):
+    (pics / "broken.png").write_bytes(b"not an image")
+    app.index(opts(pics, no_ocr=True))
+    assert set(ocr_settings_of(app).values()) == {None}
+    app.write_settings(Settings(ocr={"Rec.lang_type": "korean"}))
+    assert app.pending().stale_ocr == 0
+    assert len(app.index(opts(pics, redo_ocr=True), dry_run=True).plan.analyse) == 0
+
+
+def test_moved_and_copied_files_keep_their_ocr_settings(app, pics):
+    app.index(opts(pics))
+    (pics / "blue.png").rename(pics / "moved.png")
+    (pics / "green-copy.png").write_bytes((pics / "green.png").read_bytes())
+    app.write_settings(Settings(ocr={"Rec.lang_type": "korean"}))
+    assert app.index(opts(pics)).analysed == 0
+    assert ocr_settings_of(app)["moved.png"] == ocr_settings_of(app)["green-copy.png"] == "{}"
+    assert app.pending().stale_ocr == 6
+
+
+def test_index_from_before_the_column_existed_is_migrated(app, pics):
+    app.db_path.parent.mkdir(parents=True)
+    old = sqlite3.connect(app.db_path)
+    old.executescript(OLD_SCHEMA_FILES)
+    old.executemany("INSERT INTO files(path, ocr_text, error) VALUES (?, ?, ?)",
+                    [(str(pics / "red1.png"), "hello", None), (str(pics / "bad.png"), "", "boom")])
+    old.commit()
+    old.close()
+
+    # read-only use works before any migration and treats the text as made with RapidOCR's defaults
+    assert app.stats().total == 2 and app.pending().stale_ocr == 0
+    app.write_settings(Settings(ocr={"Rec.lang_type": "korean"}))
+    assert app.pending().stale_ocr == 1
+    assert app.index(opts(pics), dry_run=True).plan is not None
+    assert not coredb.has_column(app.db.reader(), "files", "ocr_settings")  # reading migrated nothing
+    assert app.reembed(V2, dry_run=True).needed is False
+
+    app.db.writer()  # the first read-write connection migrates
+    assert ocr_settings_of(app) == {"red1.png": "{}", "bad.png": None}
+    assert app.pending().stale_ocr == 1
+
+
+def test_available_ocr_models_come_from_rapidocr():
+    choices = available_ocr_models()
+    assert any(c.version == "PP-OCRv6" and c.model_type == "small" and "en" in c.langs for c in choices)
+    assert {c.version for c in choices} >= {"PP-OCRv5", "PP-OCRv6"}
+    params = ocr_model_params("PP-OCRv5", "mobile", "korean")
+    assert params["Rec.lang_type"] == "korean" and params["Det.ocr_version"] == "PP-OCRv5"
+    assert params["Det.lang_type"] != "korean"  # there is no Korean detection model: a multilingual one is used
+
+
+def test_model_names_from_a_file_become_what_rapidocr_accepts():
+    from shotsearch.core.models import rapidocr_params
+    out = rapidocr_params({"Rec.ocr_version": "PP-OCRv5", "Rec.model_type": "mobile", "Rec.lang_type": "korean",
+                           "Global.max_side_len": 4000})
+    assert out["Rec.ocr_version"].value == "PP-OCRv5" and type(out["Rec.ocr_version"]).__name__ == "OCRVersion"
+    assert out["Rec.model_type"].value == "mobile"
+    assert out["Rec.lang_type"] == "korean" and out["Global.max_side_len"] == 4000  # these stay as they are
+    with pytest.raises(SettingsError, match="Rec.ocr_version: 'PP-OCRv9' is not one of PP-OCRv4"):
+        rapidocr_params({"Rec.ocr_version": "PP-OCRv9"})
+
+
+def test_real_manager_passes_settings_to_the_factories():
+    seen = []
+    manager = ModelManager(device="cpu", ocr_factory=lambda params, threads=None: seen.append(params) or object())
+    manager.ocr({"Rec.lang_type": "en"}, threads=2)
+    assert seen == [{"Rec.lang_type": "en"}]
+
+
+# --------------------------------------------------------------------------- #
+# command line
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def run(monkeypatch, tmp_path, stubs, capsys):
+    monkeypatch.setattr(cli, "ModelManager", lambda **kw: stubs.manager())
+    monkeypatch.setenv("NO_COLOR", "1")
+    config_dir = tmp_path / "xdg-config" / "shotsearch"
+    config_dir.mkdir(parents=True)
+    (config_dir / "categories.json").write_text(json.dumps(
+        {"reddish": "a red picture", "greenish": "a green picture", "bluish": "a blue picture"}))
+    db = tmp_path / "index.db"
+
+    def run(*argv):
+        try:
+            code = cli.main(["--db", str(db), *map(str, argv)])
+        except SystemExit as e:
+            code = e.code
+        out = capsys.readouterr()
+        return code, out.out, out.err
+    run.config = config_dir / "config.json"
+    run.db = db
+    return run
+
+
+def test_cli_config_show_and_init(run, pics):
+    code, out, err = run("config")
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        "settings (built-in defaults):",
+        f"  embedding model  (not set: the index decides, else {DEFAULT_MODEL})",
+        "  device           auto",
+        "  ocr              (RapidOCR defaults)",
+        f"index ({run.db}):",
+        "  embedding model  -",
+    ]
+    assert run("config", "--init", "-n") == (0, f"[dry-run] would write the current settings to {run.config}\n", "")
+    assert not run.config.exists()
+    assert run("config", "--init")[0] == 0
+    assert json.loads(run.config.read_text()) == {"embedding_model": DEFAULT_MODEL, "device": "auto", "ocr": {}}
+    assert run("config", "--init") == (1, "", f"shotsearch: error: {run.config} already exists\n")
+    assert run("config")[1].splitlines()[:2] == [f"settings ({run.config}):", f"  embedding model  {DEFAULT_MODEL}"]
+
+
+def test_cli_broken_config_is_an_error_not_a_traceback(run):
+    run.config.write_text("{broken")
+    code, out, err = run("stats")
+    assert code == 1 and out == "" and err.startswith(f"shotsearch: error: {run.config}: ")
+
+
+def test_cli_device_flag_beats_config(run, pics, stubs):
+    run.config.write_text('{"device": "config-device"}')
+    run("index", pics)
+    assert stubs.embedder.device == "config-device"
+    run("search", "-s", "red", "--device", "flag-device")
+    assert stubs.embedder.device == "flag-device"
+
+
+def test_cli_reembed(run, pics, stubs):
+    assert run("reembed", "--model", V2) == (
+        0, f"nothing to re-embed: the index has no embeddings yet; the next `index` uses {V2}\n", "")
+    run("index", pics)
+    run.config.write_text(json.dumps({"embedding_model": V2}))
+    warning = (f"shotsearch: warning: index uses {DEFAULT_MODEL} but config.json asks for {V2}; "
+               "run `shotsearch reembed`\n")
+    assert run("stats")[2] == warning
+    assert run("index", "-n", pics)[2] == warning
+    (pics / "blue.png").unlink()
+
+    code, out, err = run("reembed", "-n")
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        f"[dry-run] re-embed {DEFAULT_MODEL} -> {V2}:",
+        "       4 image(s) to embed",
+        "       0 already embedded by an interrupted run",
+        "       1 missing from disk (lose their embedding; still found by text)",
+        f"  missing  {pics / 'blue.png'}",
+    ]
+    assert run("stats")[2] == warning  # the dry run switched nothing
+
+    code, out, err = run("reembed", "-j", "2")
+    assert code == 0 and out == f"index now uses {V2}: embedded 4 image(s)\n"
+    assert "embedding 4/4" in err and "1 image(s) are missing from disk" in err
+    assert run("stats")[2] == "" and f"model      {V2}" in run("stats")[1]
+    assert run("reembed") == (0, f"nothing to re-embed: the index already uses {V2}\n", "")
+    assert run("search", "-s", "--paths", "-k", "1", "green")[1].strip() == str(pics / "green.png")
+
+
+def test_cli_redo_ocr(run, pics, stubs):
+    run("index", pics)
+    run.config.write_text(json.dumps({"ocr": {"Rec.lang_type": "korean"}}))
+    warning = ("shotsearch: warning: 5 image(s) have text from other OCR settings; "
+               "redo them with `shotsearch index --redo-ocr`\n")
+    assert run("stats")[2] == warning
+    _, out, err = run("index", pics)
+    assert "       0 to analyse" in out and err == warning
+    _, out, err = run("index", "--redo-ocr", "-n", pics)
+    assert "       5 to analyse" in out and err == ""  # no reminder while doing exactly that
+    assert run("index", "--redo-ocr", pics)[0] == 0
+    assert stubs.ocr.params == {"Rec.lang_type": "korean"} and run("stats")[2] == ""
+    # --ocr-params for one run goes on top of config.json
+    run("index", "--force", "--ocr-params", '{"Global.max_side_len": 4000}', pics)
+    assert stubs.ocr.params == {"Rec.lang_type": "korean", "Global.max_side_len": 4000}
