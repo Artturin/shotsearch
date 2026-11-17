@@ -1,0 +1,372 @@
+"""The Textual application: the main screen (search, results, preview) and what every screen shares."""
+from __future__ import annotations
+
+import functools
+import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import ClassVar
+
+from textual import events
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.reactive import reactive
+from textual.screen import Screen
+from textual.widgets import Footer, Input, Select, Static
+
+from shotsearch.common.overview import Overview, load_overview, lookup
+from shotsearch.common.text import (
+    DEFAULT_LIMIT,
+    MODES,
+    category_label,
+    match_label,
+    model_status_text,
+    stats_text,
+)
+from shotsearch.core import (
+    EmptyQueryError,
+    ModelManager,
+    SearchMode,
+    SearchQuery,
+    SearchResult,
+    ShotSearch,
+    ShotsearchError,
+    resolve_profile,
+)
+from shotsearch.tui.images import RENDERERS, decode_preview
+from shotsearch.tui.results import ResultsList
+from shotsearch.tui.screens import (
+    CategoriesScreen,
+    DetailScreen,
+    IndexScreen,
+    MessagesScreen,
+    ModelsScreen,
+    ProfilesScreen,
+    StatusBar,
+    open_folder,
+)
+from shotsearch.tui.workers import ModelStatusChanged, TaskFailed, TaskFinished, Tasks
+
+ALL_CATEGORIES = ""  # the category filter's "no filter" value
+OpenProfile = Callable[[str | None], ShotSearch]
+
+
+def load_preview(core: ShotSearch, path: str):
+    return path, lookup(core, path), decode_preview(path, 900)
+
+
+class MainScreen(Tasks, Screen):
+    """Search bar on top, the results on the left, a preview of the highlighted one on the right."""
+
+    BINDINGS: ClassVar[list[Binding]] = [
+        Binding("slash", "focus_search", "Search", key_display="/"),
+        Binding("escape", "focus_results", "Results", show=False),
+        Binding("y", "copy_path", "Copy path"),
+        Binding("o", "open_folder", "Open folder"),
+        Binding("i", "open('index')", "Index"),
+        Binding("c", "open('categories')", "Categories"),
+        Binding("m", "open('models')", "Models"),
+        Binding("p", "open('profiles')", "Profiles"),
+    ]
+
+    def __init__(self):
+        super().__init__()
+        self._search_request = 0   # newest search; results of older ones are dropped
+        self._preview_request = 0
+        self._filling = False      # the filters are being filled by the program, not chosen by the user
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="searchbar"):
+            yield Input(placeholder="Search text in images, or describe what they show", id="query")
+            yield Select([(label, mode) for label, mode, _ in MODES], value=SearchMode.HYBRID, allow_blank=False,
+                         id="mode")
+            yield Select([("All categories", ALL_CATEGORIES)], value=ALL_CATEGORIES, allow_blank=False, id="category")
+            yield Input(value=str(DEFAULT_LIMIT), type="integer", id="limit")
+        yield Static("", id="hits")
+        with Horizontal(id="body"):
+            yield ResultsList(self.app.images, id="results")
+            with Vertical(id="preview"):
+                yield RENDERERS[self.app.images](id="preview-image")
+                yield Static("", id="preview-info")
+        yield StatusBar("")
+        yield Footer()
+
+    def on_mount(self):
+        self.query_one("#query", Input).focus()
+
+    @property
+    def results(self) -> ResultsList:
+        return self.query_one("#results", ResultsList)
+
+    # -- the search bar ------------------------------------------------------- #
+
+    def current_query(self) -> SearchQuery:
+        limit = self.query_one("#limit", Input).value
+        category = self.query_one("#category", Select).value
+        return SearchQuery(text=self.query_one("#query", Input).value.strip(),
+                           mode=self.query_one("#mode", Select).value,
+                           category=category if isinstance(category, str) and category else None,
+                           limit=max(1, int(limit)) if limit.strip().lstrip("-").isdigit() else DEFAULT_LIMIT)
+
+    def set_categories(self, categories: list[str]):
+        """Refill the filter (after indexing or recategorizing), keeping the choice if it still exists."""
+        select = self.query_one("#category", Select)
+        current = select.value if isinstance(select.value, str) else ALL_CATEGORIES
+        self._filling = True
+        select.set_options([("All categories", ALL_CATEGORIES), *((name, name) for name in categories)])
+        select.value = current if current in categories else ALL_CATEGORIES
+        self.call_after_refresh(self._filled)
+
+    def _filled(self):
+        self._filling = False
+
+    def search(self):
+        query = self.current_query()
+        self._search_request += 1
+        self.query_one("#hits", Static).update("Searching…")
+        self.run_task("search", self._search_request, functools.partial(self.app.core.search, query))
+
+    def has_query(self) -> bool:
+        query = self.current_query()
+        return bool(query.text or query.category)
+
+    def on_input_submitted(self, event: Input.Submitted):
+        self.search()
+        self.results.focus()
+
+    def on_select_changed(self, event: Select.Changed):
+        if not self._filling and self.has_query():  # the user picked another mode or category
+            self.search()
+
+    def profile_changed(self):
+        """The app is on another index: nothing of the old one stays on screen."""
+        self._search_request += 1
+        self._preview_request += 1
+        self.results.set_results([])
+        self.results.invalidate_thumbnails()
+        self.set_categories([])
+        self.query_one("#hits", Static).update("")
+
+    # -- results and preview -------------------------------------------------- #
+
+    def on_task_finished(self, message: TaskFinished):
+        if message.kind == "search":
+            if message.request != self._search_request:
+                return  # a newer search was started while this one ran
+            results: list[SearchResult] = message.result
+            self.results.set_results(results)
+            self.query_one("#hits", Static).update(f"{len(results)} result(s)" if results else "No matches")
+        elif message.kind == "preview":
+            if message.request != self._preview_request:
+                return  # another result was highlighted meanwhile
+            path, record, image = message.result
+            current = self.results.current
+            if current is None or current.path != path:
+                return
+            self.query_one("#preview-image").image = image
+            self.query_one("#preview-info", Static).update(self._preview_text(current, record, image is None))
+
+    def on_task_failed(self, message: TaskFailed):
+        if message.kind != "search" or message.request != self._search_request:
+            return
+        error = message.error
+        if isinstance(error, EmptyQueryError):
+            text = "Type a query or choose a category"
+        elif isinstance(error, ShotsearchError):
+            text = str(error)
+        else:
+            text = f"Search failed: {type(error).__name__}: {error}"
+        self.query_one("#hits", Static).update(text)
+
+    @staticmethod
+    def _preview_text(result: SearchResult, record, unreadable: bool) -> str:
+        lines = [result.path, f"{category_label(result)}  {match_label(result)}"]
+        if unreadable:
+            lines.append("The file is missing or cannot be read")
+        if record is None:
+            lines.append("No longer in the index")
+        elif record.ocr_text:
+            lines += ["", *record.ocr_text.splitlines()[:12]]
+        return "\n".join(lines)
+
+    def on_results_list_highlighted(self, message: ResultsList.Highlighted):
+        self._preview_request += 1
+        result = message.result
+        if result is None:
+            self.query_one("#preview-image").image = None
+            self.query_one("#preview-info", Static).update("")
+            return
+        self.query_one("#preview-info", Static).update(self._preview_text(result, None, False).replace(
+            "\nNo longer in the index", ""))
+        self.run_task("preview", self._preview_request, functools.partial(load_preview, self.app.core, result.path))
+
+    def on_results_list_activated(self, message: ResultsList.Activated):
+        self.app.push_screen(DetailScreen(message.result))
+
+    # -- actions -------------------------------------------------------------- #
+
+    def action_focus_search(self):
+        query = self.query_one("#query", Input)
+        query.focus()
+        query.action_end()
+
+    def action_focus_results(self):
+        self.results.focus()
+
+    def action_copy_path(self):
+        result = self.results.current
+        if result is not None:
+            self.app.copy_to_clipboard(result.path)
+            self.notify("Copied path")
+
+    def action_open_folder(self):
+        result = self.results.current
+        if result is not None and not open_folder(result.path):
+            self.notify("xdg-open is not available", severity="error")
+
+    def action_open(self, what: str):
+        screens = {"index": IndexScreen, "categories": CategoriesScreen, "models": ModelsScreen,
+                   "profiles": ProfilesScreen}
+        self.app.push_screen(screens[what]())
+
+
+class ShotSearchApp(Tasks, App):
+    """Holds the index (`core`), the status line's text and what the screens share."""
+
+    ENABLE_COMMAND_PALETTE = False
+    CSS_PATH = "app.tcss"
+    TITLE = "shotsearch"
+    BINDINGS: ClassVar[list[Binding]] = [
+        Binding("q", "quit", "Quit"),
+        Binding("exclamation_mark", "messages", "Messages", key_display="!"),
+    ]
+
+    status_text = reactive("")
+
+    def __init__(self, core: ShotSearch, *, open_profile: OpenProfile | None = None, images: str = "auto"):
+        super().__init__()
+        self.core = core
+        self.images = images if images in RENDERERS else "auto"
+        self.overview: Overview | None = None
+        self.captured: list[str] = []          # what was printed or warned about while the app ran
+        self._open_profile = open_profile
+        self._opened: list[ShotSearch] = []    # cores this app opened itself (profile switches), to close
+        self._overview_request = 0
+        self._model_status = core.models.status
+        self._unsubscribe: Callable[[], None] | None = None
+
+    def get_default_screen(self) -> Screen:
+        return MainScreen()
+
+    @property
+    def main(self) -> MainScreen:
+        return self.screen_stack[0]
+
+    def on_mount(self):
+        self.begin_capture_print(self)  # prints and warnings must never reach the terminal under the UI
+        # the model manager calls back on whichever thread loads a model: re-post it as a message
+        self._unsubscribe = self.core.models.subscribe(self._on_model_status)
+        self._update_status()
+        self.refresh_overview()
+
+    def on_unmount(self):
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+        for core in self._opened:
+            core.close()
+        self._opened.clear()
+
+    def _on_model_status(self, status):
+        self.post_message(ModelStatusChanged(status))
+
+    # -- status line ---------------------------------------------------------- #
+
+    def refresh_overview(self):
+        """Reload the index stats and the category list (start-up, after indexing or recategorizing)."""
+        self._overview_request += 1
+        self.run_task("overview", self._overview_request, functools.partial(load_overview, self.core))
+
+    def index_changed(self):
+        """A run wrote to the index: files may have changed under the same path."""
+        self.main.results.invalidate_thumbnails()
+        self.refresh_overview()
+        if self.main.has_query():
+            self.main.search()
+
+    def _update_status(self):
+        parts = [f"profile {self.core.profile.label}"] if not self.core.profile.is_default else []
+        parts.append(stats_text(self.overview) if self.overview else "…")
+        parts.append(model_status_text(self._model_status))
+        self.status_text = "  │  ".join(parts)
+
+    def on_task_finished(self, message: TaskFinished):
+        if message.kind == "overview" and message.request == self._overview_request:
+            self.overview = message.result
+            self.main.set_categories(self.overview.categories)
+            self._update_status()
+
+    def on_task_failed(self, message: TaskFailed):
+        if message.kind == "overview" and message.request == self._overview_request:
+            self.status_text = f"index unreadable: {message.error}"
+
+    def on_model_status_changed(self, message: ModelStatusChanged):
+        self._model_status = message.status
+        self._update_status()
+
+    def on_print(self, event: events.Print):
+        text = event.text.strip()
+        if not text:
+            return
+        self.captured.append(text)
+        del self.captured[:-500]
+        if event.stderr:
+            self.notify(text[:300], severity="warning", title="Message (see !)")
+
+    def action_messages(self):
+        self.push_screen(MessagesScreen())
+
+    # -- profiles ------------------------------------------------------------- #
+
+    async def switch_profile(self, name: str | None) -> bool:
+        """Put the app on another profile. Background work on the old index is waited for first."""
+        if self._open_profile is None:
+            self.notify("Profiles cannot be switched in this session", severity="error")
+            return False
+        try:
+            core = self._open_profile(name)
+        except ShotsearchError as e:
+            self.notify(str(e), severity="error")
+            return False
+        self._overview_request += 1
+        await self.workers.wait_for_complete()
+        old, self.core = self.core, core
+        self._opened.append(core)
+        if old in self._opened:
+            self._opened.remove(old)
+            old.close()
+        self.overview = None
+        self.main.profile_changed()
+        self._update_status()
+        self.refresh_overview()
+        return True
+
+
+def run(db_path: Path | None = None, device: str | None = None, profile: str | None = None,
+        images: str | None = None) -> int:
+    """Start the TUI. Raises ShotsearchError (before anything is drawn) if the profile cannot be opened."""
+    models = ModelManager()  # shared by every profile opened: models stay loaded across a switch
+
+    def open_profile(name: str | None, db: Path | None = None) -> ShotSearch:
+        core = ShotSearch(db, models=models, profile=resolve_profile(name))
+        models.set_device(device or core.settings().device)
+        return core
+
+    core = open_profile(profile, db_path)
+    app = ShotSearchApp(core, open_profile=open_profile,
+                        images=images or os.environ.get("SHOTSEARCH_TUI_IMAGES") or "auto")
+    try:
+        app.run()
+    finally:
+        core.close()
+    return app.return_code or 0

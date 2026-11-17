@@ -10,6 +10,7 @@ from shotsearch.core import (
     ModelState,
     ModelStatus,
     ProgressEvent,
+    ReembedReport,
     SearchMode,
     SearchResult,
     Stage,
@@ -130,6 +131,33 @@ def describe_categories(outcome: CategoriesOutcome) -> str:
     return "\n".join(lines)
 
 
+def describe_reembed(reembed: ReembedReport) -> list[str]:
+    """A re-embed (or its dry run) in words. Empty if the index already uses the model."""
+    if not reembed.needed:
+        return []
+    lines = []
+    if reembed.dry_run:
+        lines.append(f"The index would switch from {reembed.model_from} to {reembed.model_to}: "
+                     f"{reembed.to_embed} image(s) to embed again, the text is kept.")
+        if reembed.staged:
+            lines.append(f"  {reembed.staged} image(s) are already done from an interrupted run.")
+        if reembed.missing:
+            lines.append(f"  {len(reembed.missing)} image(s) are missing from disk and would lose their "
+                         "embedding (they are still found by text).")
+        lines.append("  A model that is not on this computer yet is downloaded first.")
+    elif reembed.applied:
+        lines.append(f"The index now uses {reembed.model_to}: "
+                     f"embedded {reembed.embedded + reembed.staged} image(s).")
+        if reembed.missing:
+            lines.append(f"  {len(reembed.missing)} image(s) are missing from disk and have no embedding now.")
+        if reembed.errors:
+            lines.append(f"  {reembed.errors} image(s) could not be embedded.")
+    else:
+        lines.append(f"Cancelled after {reembed.embedded} image(s). They are kept: Apply again to continue. "
+                     f"Search still uses {reembed.model_from}.")
+    return lines
+
+
 def describe_settings(outcome: SettingsOutcome) -> str:
     diff, reembed, pending = outcome.diff, outcome.reembed, outcome.pending
     dry = diff.dry_run
@@ -143,25 +171,7 @@ def describe_settings(outcome: SettingsOutcome) -> str:
                      "The old file stays where it is; nothing is copied.")
 
     if reembed is not None and reembed.needed:
-        if dry:
-            lines.append(f"The index would switch from {reembed.model_from} to {reembed.model_to}: "
-                         f"{reembed.to_embed} image(s) to embed again, the text is kept.")
-            if reembed.staged:
-                lines.append(f"  {reembed.staged} image(s) are already done from an interrupted run.")
-            if reembed.missing:
-                lines.append(f"  {len(reembed.missing)} image(s) are missing from disk and would lose their "
-                             "embedding (they are still found by text).")
-            lines.append("  A model that is not on this computer yet is downloaded first.")
-        elif reembed.applied:
-            lines.append(f"The index now uses {reembed.model_to}: "
-                         f"embedded {reembed.embedded + reembed.staged} image(s).")
-            if reembed.missing:
-                lines.append(f"  {len(reembed.missing)} image(s) are missing from disk and have no embedding now.")
-            if reembed.errors:
-                lines.append(f"  {reembed.errors} image(s) could not be embedded.")
-        else:
-            lines.append(f"Cancelled after {reembed.embedded} image(s). They are kept: Apply again to continue. "
-                         f"Search still uses {reembed.model_from}.")
+        lines += describe_reembed(reembed)
     if pending.stale_ocr:
         would = "would have" if dry else "have"
         lines.append(f"{pending.stale_ocr} image(s) {would} text from other OCR settings. To redo them, tick "

@@ -3,7 +3,7 @@ name = "shotsearch"
 version = "0.1.0"
 description = "OCR + semantic search and categorisation for screenshots and memes"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"   # textual-image (the TUI's image widgets) needs 3.12
 dependencies = [
     "numpy>=1.26",
     "pillow>=10.1",
@@ -19,13 +19,19 @@ heic = ["pillow-heif>=0.18"]
 # `shotsearch gui`. Essentials has QtCore/QtGui/QtWidgets and the Wayland and xcb
 # platform plugins; nothing here needs the (much larger) add-ons.
 gui = ["PySide6-Essentials>=6.8"]
+# `shotsearch tui`. textual-image draws through the kitty graphics protocol, with Sixel
+# and Unicode fallbacks for other terminals.
+tui = ["textual>=8", "textual-image[textual]>=0.14"]
 
 [project.scripts]
 shotsearch = "shotsearch.cli:main"
 
 [dependency-groups]
-# PySide6 is repeated here so that a plain `uv sync` can run the GUI tests.
-dev = ["ruff>=0.7", "pytest>=8", "pytest-qt>=4.4", "PySide6-Essentials>=6.8"]
+# PySide6 and Textual are repeated here so that a plain `uv sync` can run the GUI and TUI tests.
+dev = [
+    "ruff>=0.7", "pytest>=8", "pytest-qt>=4.4", "PySide6-Essentials>=6.8",
+    "textual>=8", "textual-image[textual]>=0.14",
+]
 
 [build-system]
 requires = ["uv_build>=0.9,<0.12"]
@@ -48,4 +54,4 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 110
-target-version = "py311"
+target-version = "py312"

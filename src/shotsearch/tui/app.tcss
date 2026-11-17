@@ -1,0 +1,37 @@
+#searchbar { height: 3; }
+#query { width: 1fr; }
+#mode { width: 20; }
+#category { width: 24; }
+#limit { width: 10; }
+#hits { height: 1; padding: 0 1; color: $text-muted; }
+#body { height: 1fr; }
+#results { width: 3fr; height: 1fr; }
+#preview { width: 2fr; height: 1fr; padding: 0 1; }
+#preview-image { width: auto; height: auto; max-height: 60%; }
+#preview-info { height: auto; }
+
+ResultRow { height: 5; }
+ResultRow > Static { width: 1fr; height: 5; padding: 0 1; }
+ResultRow > * { }
+ResultRow.-selected { background: $boost; }
+ResultsList:focus ResultRow.-selected { background: $accent 40%; }
+ResultRow > Image, ResultRow > AutoImage, ResultRow > TGPImage, ResultRow > SixelImage,
+ResultRow > HalfcellImage, ResultRow > UnicodeImage { width: 12; height: 5; }
+
+StatusBar { dock: bottom; height: 1; padding: 0 1; background: $panel; color: $text-muted; }
+
+#detail { height: 1fr; }
+#detail-image { width: auto; height: auto; max-width: 60%; }
+#detail-side { width: 1fr; padding: 0 1; }
+#detail-info { height: auto; }
+#detail-text { height: 1fr; }
+
+#index, #models { padding: 0 1; }
+.switch-row { height: 3; }
+.switch-row > Label { padding: 1 1; }
+.buttons { height: 3; }
+#current { height: 1; }
+#summary, #outcome { height: auto; padding: 1 0; }
+#categories { height: 1fr; }
+#messages { height: 1fr; }
+#profiles { height: 1fr; }
