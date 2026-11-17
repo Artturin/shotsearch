@@ -186,10 +186,13 @@ class IndexScreen(SubScreen):
             with Horizontal(classes="buttons"):
                 yield Button("Start", id="start", variant="primary")
                 yield Button("Cancel", id="cancel", disabled=True)
-            yield ProgressBar(id="bar", show_eta=False)
+            yield ProgressBar(total=100, id="bar", show_eta=False)  # empty until a run starts, not "busy"
             yield Static("", id="current")
             yield Static("", id="summary")
         yield from self.compose_status()
+
+    def on_mount(self):
+        self.query_one("#folder", Input).focus()  # type a path and press enter
 
     def indexing(self) -> bool:
         """A run is in progress. (Not `is_running`: Textual uses that name to decide whether
@@ -315,6 +318,9 @@ class CategoriesScreen(SubScreen):
         yield Static(note, id="outcome")
         yield from self.compose_status()
 
+    def on_mount(self):
+        self.query_one("#categories", TextArea).focus()
+
     def _start(self, kind: str, fn, message: str):
         if self.busy:
             return
@@ -385,7 +391,7 @@ class ModelsScreen(SubScreen):
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="models"):
             yield Static("Loading…", id="models-info")
-            yield ProgressBar(id="bar", show_eta=False)
+            yield ProgressBar(total=100, id="bar", show_eta=False)  # empty until a run starts, not "busy"
             yield Static("r: preview switching the index to the configured embedding model\n"
                          "o: preview redoing the text of images read with other OCR settings", id="outcome")
         yield from self.compose_status()

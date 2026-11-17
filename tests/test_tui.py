@@ -3,16 +3,16 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from conftest import Stubs
+from conftest import Stubs, make_image
 
 pytest.importorskip("textual")
 pytest.importorskip("textual_image")
 
 from textual.widgets import Input, Static
 
-from shotsearch.core import IndexOptions, ShotSearch
+from shotsearch.core import IndexOptions, SearchMode, SearchQuery, ShotSearch
 from shotsearch.tui import ShotSearchApp
-from shotsearch.tui.screens import DetailScreen
+from shotsearch.tui.screens import DetailScreen, IndexScreen
 
 SIZE = (140, 45)
 
@@ -45,8 +45,12 @@ def indexed(app, pics):
     return app
 
 
-async def search(pilot, text):
+async def search(pilot, text, mode=None):
     app = pilot.app
+    if mode is not None:
+        from textual.widgets import Select
+        app.main.query_one("#mode", Select).value = mode
+        await pilot.pause(0.05)
     await pilot.press("slash")
     query = app.main.query_one("#query", Input)
     query.value = text
@@ -158,3 +162,432 @@ def test_tui_classes_do_not_shadow_textual_attributes():
                         if existing is not None and not (isinstance(existing, property) and existing.fset):
                             clashes.append(f"{node.name}.{sub.attr} (assigned)")
     assert clashes == []
+
+
+# --------------------------------------------------------------------------- #
+# details, copy, open
+# --------------------------------------------------------------------------- #
+
+def test_details_copy_and_open(indexed, pics, monkeypatch):
+    opened = []
+    monkeypatch.setattr("shotsearch.tui.screens.subprocess.Popen", lambda cmd, **kw: opened.append(cmd))
+
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            await search(pilot, "green picture", SearchMode.TEXT)
+            assert [Path(r.path).name for r in app.main.results.results] == ["green.png"]
+            await pilot.press("y")  # on the main screen: copies the highlighted result's path
+            assert app.clipboard == str(pics / "green.png")
+            await pilot.press("o")
+            assert opened == [["xdg-open", str(pics)]]  # the folder, not the file
+
+            await pilot.press("enter")
+            await until(pilot, lambda: isinstance(app.screen, DetailScreen))
+            screen = app.screen
+            await until(pilot, lambda: screen.text == "green picture")
+            from textual.widgets import TextArea
+            assert screen.query_one("#detail-text", TextArea).text == "green picture"
+            assert screen.query_one("#detail-text", TextArea).read_only
+            info = static_text(screen, "#detail-info")
+            assert str(pics / "green.png") in info and "Category: greenish 1.00" in info and "8×8" in info
+            await until(pilot, lambda: screen.query_one("#detail-image").image is not None)
+            await pilot.press("t")
+            assert app.clipboard == "green picture"
+            await pilot.press("y")
+            assert app.clipboard == str(pics / "green.png")
+            await pilot.press("o")
+            assert opened[-1] == ["xdg-open", str(pics)]
+            await pilot.press("escape")
+            assert app.screen is app.main
+    drive(scenario)
+
+
+def test_search_modes_categories_and_errors(indexed):
+    from textual.widgets import Select
+
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            await until(pilot, lambda: app.overview is not None)
+            category = app.main.query_one("#category", Select)
+            assert [o[1] for o in category._options] == ["", "bluish", "greenish", "reddish"]
+            app.main.query_one("#mode", Select).value = SearchMode.TEXT
+            await search(pilot, "nomatchhere")
+            assert static_text(app.main, "#hits") == "No matches" and app.main.results.results == []
+            assert "Model: not loaded" in app.status_text  # text search needs no model
+
+            await search(pilot, "")
+            assert static_text(app.main, "#hits") == "Type a query or choose a category"
+            category.value = "bluish"  # picking a category searches at once
+            await until(pilot, lambda: [Path(r.path).name for r in app.main.results.results] == ["blue.png"])
+    drive(scenario)
+
+
+def test_a_stale_search_result_is_ignored(indexed):
+    from shotsearch.tui.workers import TaskFinished
+
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            await search(pilot, "green picture", SearchMode.TEXT)
+            older = app.main._search_request - 1
+            app.main.on_task_finished(TaskFinished("search", older, indexed.search(SearchQuery("red"))))
+            assert [Path(r.path).name for r in app.main.results.results] == ["green.png"]
+    drive(scenario)
+
+
+def test_refilling_the_category_filter_does_not_search_again(indexed):
+    """The filter is refilled whenever the stats reload; only the user changing it may start a search."""
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            await until(pilot, lambda: app.overview is not None)
+            await search(pilot, "green picture", SearchMode.TEXT)
+            requests = app.main._search_request
+            for _ in range(3):
+                app.refresh_overview()
+                await pilot.pause(0.2)
+            assert app.main._search_request == requests
+            assert [Path(r.path).name for r in app.main.results.results] == ["green.png"]
+    drive(scenario)
+
+
+# --------------------------------------------------------------------------- #
+# many results
+# --------------------------------------------------------------------------- #
+
+def test_only_visible_rows_get_thumbnails(app, tmp_path):
+    from shotsearch.core import SearchResult
+
+    folder = tmp_path / "many"
+    results = [SearchResult(i, str(make_image(folder / f"{i:03}.png", "red", (4 + i % 30, 4 + i // 30))),
+                            "reddish", 0.9, 0.01, None, "") for i in range(500)]
+
+    async def scenario():
+        tui = ShotSearchApp(app)
+        async with tui.run_test(size=SIZE) as pilot:
+            listing = tui.main.results
+            listing.set_results(results)
+            listing.focus()
+            await pilot.pause(0.2)
+            rows = listing.visible_rows
+            assert 0 < rows < 20 and listing.thumbnail_requests == rows  # a screenful, not 500
+            await pilot.press("pagedown")
+            await pilot.pause(0.1)
+            assert listing.thumbnail_requests <= 2 * rows + 1
+            await pilot.press("end")
+            await pilot.pause(0.1)
+            assert listing.cursor == 499 and listing.top == 500 - rows
+            assert listing.thumbnail_requests <= 3 * rows + 1
+            for _ in range(rows + 2):  # scrolling back up one row at a time reuses the cached ones
+                await pilot.press("up")
+            before = listing.thumbnail_requests
+            await pilot.press("end")
+            await pilot.pause(0.1)
+            assert listing.thumbnail_requests == before
+            assert len(listing.children) == rows  # row widgets are reused, never one per result
+    drive(scenario)
+
+
+# --------------------------------------------------------------------------- #
+# indexing
+# --------------------------------------------------------------------------- #
+
+async def open_screen(pilot, key, cls_name):
+    await pilot.press(key)
+    await until(pilot, lambda: type(pilot.app.screen).__name__ == cls_name)
+    await pilot.pause(0.05)
+    return pilot.app.screen
+
+
+def test_dry_run_index_shows_progress_and_a_summary_and_writes_nothing(app, tmp_path, monkeypatch):
+    from textual.widgets import Input, ProgressBar, Switch
+
+    seen = []
+    original = IndexScreen.on_task_progress  # Textual finds handlers on the class
+
+    def recording(self, message):
+        seen.append(message.event)
+        original(self, message)
+
+    monkeypatch.setattr(IndexScreen, "on_task_progress", recording)
+
+    folder = tmp_path / "shots"
+    for i in range(120):  # the scan reports progress every 50 files
+        make_image(folder / f"{i:03}.png", "red", (4 + i % 12, 4 + i // 12))
+
+    async def scenario():
+        tui = ShotSearchApp(app)
+        async with tui.run_test(size=SIZE) as pilot:
+            screen = await open_screen(pilot, "i", "IndexScreen")
+            assert screen.query_one("#bar", ProgressBar).total == 100  # idle: empty, not "busy"
+            assert pilot.app.focused is screen.query_one("#folder", Input)
+            screen.query_one("#folder", Input).value = str(folder)
+            screen.query_one("#dry", Switch).value = True
+            await pilot.click("#start")
+            await until(pilot, lambda: screen.report is not None)
+            assert screen.report.dry_run and len(screen.report.plan.analyse) == 120
+            assert [e.current for e in seen] == [50, 100]
+            summary = static_text(screen, "#summary")
+            assert summary.startswith("Dry run") and "   120 to analyse (new or changed)" in summary
+            assert not screen.indexing() and not screen.query_one("#start").disabled
+            assert not app.db_path.exists()  # nothing written, not even an empty index
+    drive(scenario)
+
+
+def test_index_run_and_cancel(app, pics, stubs, tmp_path):
+    import threading as _threading
+
+    from textual.widgets import Input
+
+    folder = tmp_path / "shots"
+    for i in range(12):
+        make_image(folder / f"{i:02}.png", "red", (4 + i, 4))
+    started, release = _threading.Event(), _threading.Event()
+
+    def slow_ocr(self, image):
+        started.set()
+        release.wait(5)
+        return "text", 0.9
+
+    async def scenario():
+        tui = ShotSearchApp(app)
+        async with tui.run_test(size=SIZE) as pilot:
+            screen = await open_screen(pilot, "i", "IndexScreen")
+            screen.query_one("#folder", Input).value = str(pics)
+            await pilot.press("enter")  # enter in the folder field starts
+            await until(pilot, lambda: screen.report is not None)
+            assert screen.report.analysed == 5 and static_text(screen, "#summary").startswith("Done. Analysed 5")
+            await until(pilot, lambda: "5 images" in tui.status_text)  # the status line followed
+
+            stubs.ocr.__class__ = type("SlowOCR", (type(stubs.ocr),), {"__call__": slow_ocr})
+            screen.report = None
+            screen.query_one("#folder", Input).value = str(folder)
+            await pilot.click("#start")
+            await until(pilot, started.is_set)
+            await pilot.press("ctrl+x")
+            assert static_text(screen, "#current") == "Cancelling…" and screen.query_one("#cancel").disabled
+            release.set()
+            await until(pilot, lambda: screen.report is not None)
+            assert screen.report.cancelled and screen.report.analysed == 0
+            assert static_text(screen, "#summary").startswith("Cancelled. 0 of 12 image(s)")
+            assert app.stats().total == 5
+    drive(scenario)
+
+
+def test_leaving_the_index_screen_cancels_a_run(app, stubs, tmp_path):
+    import threading as _threading
+
+    from textual.widgets import Input
+
+    folder = tmp_path / "shots"
+    for i in range(20):
+        make_image(folder / f"{i:02}.png", "red", (4 + i, 4))
+    started, release, calls = _threading.Event(), _threading.Event(), []
+
+    def slow_ocr(self, image):
+        calls.append(1)
+        started.set()
+        release.wait(5)
+        return "text", 0.9
+
+    stubs.ocr.__class__ = type("SlowOCR", (type(stubs.ocr),), {"__call__": slow_ocr})
+
+    async def scenario():
+        tui = ShotSearchApp(app)
+        async with tui.run_test(size=SIZE) as pilot:
+            screen = await open_screen(pilot, "i", "IndexScreen")
+            screen.query_one("#folder", Input).value = str(folder)
+            await pilot.click("#start")
+            await until(pilot, started.is_set)
+            await pilot.press("escape")  # first escape cancels the run
+            assert screen._cancel is not None and screen._cancel.cancelled and tui.screen is screen
+            release.set()
+            await until(pilot, lambda: not screen.indexing())
+            await pilot.press("escape")  # the second leaves
+            await until(pilot, lambda: tui.screen is tui.main)
+            done = len(calls)
+            await pilot.pause(0.2)
+            assert len(calls) == done < 20
+    drive(scenario)
+
+
+# --------------------------------------------------------------------------- #
+# categories, models, profiles
+# --------------------------------------------------------------------------- #
+
+def test_categories_preview_is_a_dry_run_then_apply(indexed):
+    import json
+
+    from textual.widgets import TextArea
+
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            await until(pilot, lambda: app.overview is not None)
+            screen = await open_screen(pilot, "c", "CategoriesScreen")
+            editor = screen.query_one("#categories", TextArea)
+            assert editor.text == "reddish: a red picture\ngreenish: a green picture\nbluish: a blue picture"
+            original = indexed.categories_path.read_text()
+            editor.load_text("warm: a red picture\ngreenish: a green picture\nbluish: a blue picture")
+            await pilot.press("ctrl+p")
+            await until(pilot, lambda: "would change category" in static_text(screen, "#outcome"))
+            text = static_text(screen, "#outcome")
+            assert text.startswith("Preview: nothing has been written.") and "  reddish -> warm: 3" in text
+            assert indexed.categories_path.read_text() == original
+
+            editor.load_text("broken line without a colon")
+            await pilot.press("ctrl+p")
+            assert static_text(screen, "#outcome") == "Line 1 needs the form “name: prompt”."
+
+            editor.load_text("warm: a red picture\ngreenish: a green picture\nbluish: a blue picture")
+            await pilot.press("ctrl+s")
+            await until(pilot, lambda: "changed category" in static_text(screen, "#outcome"))
+            assert "3 of 5 image(s) changed category." in static_text(screen, "#outcome")
+            assert json.loads(indexed.categories_path.read_text())["warm"] == "a red picture"
+            await until(pilot, lambda: app.overview is not None and "warm" in app.overview.categories)
+    drive(scenario)
+
+
+def test_models_screen_shows_settings_and_previews_before_running(indexed, stubs):
+    from shotsearch.core import Settings
+
+    v2 = "stub/model-v2"
+
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            screen = await open_screen(pilot, "m", "ModelsScreen")
+            await until(pilot, lambda: "Embedding model" in static_text(screen, "#models-info"))
+            info = static_text(screen, "#models-info")
+            assert "(not set: the index decides)" in info and "the index uses  google/siglip2-base-patch16-224" in info
+            assert "The index uses the configured embedding model." in info
+            await pilot.press("escape")
+
+            indexed.write_settings(Settings(embedding_model=v2, ocr={"Rec.lang_type": "korean"}))
+            screen = await open_screen(pilot, "m", "ModelsScreen")
+            await until(pilot, lambda: "Model change pending" in static_text(screen, "#models-info"))
+            assert "5 image(s) have text from other OCR settings" in static_text(screen, "#models-info")
+
+            await pilot.press("enter")  # nothing previewed yet: nothing runs
+            assert screen.armed is None and not screen.busy
+            await pilot.press("r")
+            await until(pilot, lambda: screen.armed == "reembed")
+            assert f"to {v2}: 5 image(s) to embed again" in static_text(screen, "#outcome")
+            assert indexed.stats().model == "google/siglip2-base-patch16-224"  # the preview wrote nothing
+            await pilot.press("enter")
+            await until(pilot, lambda: indexed.stats().model == v2 and not screen.busy)
+            assert f"The index now uses {v2}: embedded 5 image(s)." in static_text(screen, "#outcome")
+
+            await pilot.press("o")  # redo OCR: the profile lists no folders
+            await until(pilot, lambda: not screen.busy and "folders" in static_text(screen, "#outcome"))
+            assert screen.armed is None
+    drive(scenario)
+
+
+def test_models_screen_redo_ocr_preview_then_run(indexed, pics, stubs):
+    from shotsearch.core import Settings
+
+    async def scenario():
+        indexed.write_settings(Settings(ocr={"Rec.lang_type": "korean"}, folders=(str(pics),)))
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            screen = await open_screen(pilot, "m", "ModelsScreen")
+            await pilot.press("o")
+            await until(pilot, lambda: screen.armed == "ocr")
+            assert "5 image(s) in this profile's folders would be analysed again" in static_text(screen, "#outcome")
+            assert indexed.pending().stale_ocr == 5
+            await pilot.press("enter")
+            await until(pilot, lambda: not screen.busy and "Done." in static_text(screen, "#outcome"))
+            assert indexed.pending().stale_ocr == 0 and stubs.ocr.params == {"Rec.lang_type": "korean"}
+    drive(scenario)
+
+
+def test_profile_picker_switches_the_index(stubs, pics):
+    from textual.widgets import Input as _Input
+    from textual.widgets import OptionList
+
+    from shotsearch.core import create_profile, list_profiles, resolve_profile
+
+    create_profile("work")
+    earlier = ShotSearch(models=Stubs().manager(), profile=resolve_profile("work"))
+    earlier.index(IndexOptions(paths=[pics]))
+    earlier.close()
+    models = stubs.manager()
+    opened = []
+
+    def open_profile(name, db=None):
+        core = ShotSearch(db, models=models, profile=resolve_profile(name))
+        opened.append(core)
+        return core
+
+    async def scenario():
+        app = ShotSearchApp(open_profile(None), open_profile=open_profile)
+        async with app.run_test(size=SIZE) as pilot:
+            await until(pilot, lambda: app.overview is not None and app.overview.stats.total == 0)
+            screen = await open_screen(pilot, "p", "ProfilesScreen")
+            options = screen.query_one("#profiles", OptionList)
+            await until(pilot, lambda: options.option_count == 2)
+            assert options.get_option_at_index(0).id == "default" and "*" in str(options.get_option_at_index(0).prompt)
+            options.highlighted = 1
+            await pilot.press("enter")
+            await until(pilot, lambda: app.screen is app.main and app.core.profile.label == "work")
+            await until(pilot, lambda: app.overview is not None and app.overview.stats.total == 5)
+            assert "profile work" in app.status_text
+            await search(pilot, "green picture", SearchMode.TEXT)
+            assert [Path(r.path).name for r in app.main.results.results] == ["green.png"]
+
+            screen = await open_screen(pilot, "p", "ProfilesScreen")
+            await pilot.press("n")
+            screen.query_one("#new-profile", _Input).value = "fresh"
+            await pilot.press("enter")
+            await until(pilot, lambda: app.core.profile.label == "fresh")
+            assert list_profiles() == ["fresh", "work"] and app.main.results.results == []
+            await until(pilot, lambda: app.overview is not None and app.overview.stats.total == 0)
+    try:
+        drive(scenario)
+    finally:
+        for core in opened:
+            core.close()
+
+
+# --------------------------------------------------------------------------- #
+# nothing reaches the terminal
+# --------------------------------------------------------------------------- #
+
+def test_prints_go_to_the_messages_screen(indexed):
+    """While the TUI runs, Textual stands in for stdout/stderr (a stray print would draw over the UI);
+    the app keeps what arrives, says so for stderr, and shows it all on the messages screen.
+    (Headless, Textual also echoes it to the real stream; in a terminal it does not.)"""
+    import sys
+
+    from textual.widgets import TextArea
+
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            print("plain output from a library")
+            print("a complaint on stderr", file=sys.stderr)
+            await until(pilot, lambda: len(app.captured) >= 2)
+            assert app.captured == ["plain output from a library", "a complaint on stderr"]
+            screen = await open_screen(pilot, "exclamation_mark", "MessagesScreen")
+            assert screen.query_one("#messages", TextArea).text == "plain output from a library\na complaint on stderr"
+    drive(scenario)
+
+
+def test_starts_in_the_list_so_the_letter_keys_work(indexed):
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            assert app.focused is app.main.results
+            await pilot.press("i")
+            await until(pilot, lambda: type(app.screen).__name__ == "IndexScreen")
+            await pilot.press("escape")
+            await pilot.press("slash")
+            assert app.focused is app.main.query_one("#query", Input)
+            await pilot.press("i", "q")  # in the search field, letters are text
+            assert app.main.query_one("#query", Input).value == "iq" and app.is_running
+            await pilot.press("escape")
+            assert app.focused is app.main.results
+    drive(scenario)

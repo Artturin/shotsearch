@@ -93,7 +93,9 @@ class MainScreen(Tasks, Screen):
         yield Footer()
 
     def on_mount(self):
-        self.query_one("#query", Input).focus()
+        # Start in the list, not the search field: the one-letter keys (i, c, m, p, q, ...) work at once,
+        # and / jumps to the search field as the footer says.
+        self.results.focus()
 
     @property
     def results(self) -> ResultsList:
