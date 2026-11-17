@@ -231,12 +231,20 @@ limit sit next to the search field (Tab to reach them). Changing the mode or
 the category searches again.
 
 Images use [textual-image](https://github.com/lnqs/textual-image): the kitty
-graphics protocol in kitty, Sixel where the terminal reports it, coloured
+graphics protocol in kitty, Sixel where the terminal supports it, coloured
 half-cells otherwise. What the terminal supports is asked once at start-up.
+
+Inside tmux, the terminal's answer comes from tmux itself, not from the
+terminal around it, so the TUI asks tmux about the outer terminal instead:
+
+- kitty graphics if it is kitty and tmux has `set -g allow-passthrough on`;
+- Sixel if tmux reports Sixel support for it (kitty has none);
+- half-cells otherwise.
+
 `--images auto|kitty|sixel|halfcell|unicode` (or `SHOTSEARCH_TUI_IMAGES`)
-overrides that, for example inside tmux, which needs
-`set -g allow-passthrough on` for kitty graphics. Copying uses OSC 52, which
-kitty supports; other terminals may need it enabled.
+overrides the choice; the messages screen (`!`) shows which one is in use and
+why. Copying uses OSC 52, which kitty supports; inside tmux it also needs
+`set -g set-clipboard on` (tmux's default, `external`, ignores it from programs).
 
 Only the rows on screen exist as widgets and load thumbnails, so a long result
 list scrolls as fast as a short one. Nothing is printed over the interface:

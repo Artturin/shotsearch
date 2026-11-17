@@ -34,7 +34,7 @@ from shotsearch.core import (
     ShotsearchError,
     resolve_profile,
 )
-from shotsearch.tui.images import RENDERERS, decode_preview
+from shotsearch.tui.images import RENDERERS, choose_renderer, decode_preview
 from shotsearch.tui.results import ResultsList
 from shotsearch.tui.screens import (
     CategoriesScreen,
@@ -251,10 +251,12 @@ class ShotSearchApp(Tasks, App):
 
     status_text = reactive("")
 
-    def __init__(self, core: ShotSearch, *, open_profile: OpenProfile | None = None, images: str = "auto"):
+    def __init__(self, core: ShotSearch, *, open_profile: OpenProfile | None = None, images: str = "auto",
+                 images_note: str = ""):
         super().__init__()
         self.core = core
         self.images = images if images in RENDERERS else "auto"
+        self.images_note = images_note  # why this renderer: shown on the messages screen
         self.overview: Overview | None = None
         self.captured: list[str] = []          # what was printed or warned about while the app ran
         self._open_profile = open_profile
@@ -370,8 +372,8 @@ def run(db_path: Path | None = None, device: str | None = None, profile: str | N
         return core
 
     core = open_profile(profile, db_path)
-    app = ShotSearchApp(core, open_profile=open_profile,
-                        images=images or os.environ.get("SHOTSEARCH_TUI_IMAGES") or "auto")
+    renderer, note = choose_renderer(images or os.environ.get("SHOTSEARCH_TUI_IMAGES") or "auto")
+    app = ShotSearchApp(core, open_profile=open_profile, images=renderer, images_note=note)
     try:
         app.run()
     finally:

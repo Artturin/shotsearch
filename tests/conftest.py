@@ -123,6 +123,8 @@ def no_user_config(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
     monkeypatch.delenv("SHOTSEARCH_PROFILE", raising=False)
     monkeypatch.delenv("SHOTSEARCH_DB", raising=False)
+    monkeypatch.delenv("SHOTSEARCH_TUI_IMAGES", raising=False)
+    monkeypatch.delenv("TMUX", raising=False)  # the TUI asks tmux about the outer terminal when inside it
 
 
 @pytest.fixture

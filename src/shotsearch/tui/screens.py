@@ -585,6 +585,8 @@ class MessagesScreen(SubScreen):
     """What was printed or warned about while the TUI ran (it never reaches the terminal itself)."""
 
     def compose(self) -> ComposeResult:
+        note = f" ({self.app.images_note})" if self.app.images_note else ""
+        yield Static(f"Images: {self.app.images}{note}", id="images-note")
         text = "\n".join(self.app.captured) or "Nothing has been printed or warned about."
         yield TextArea(text, read_only=True, id="messages")
         yield from self.compose_status()

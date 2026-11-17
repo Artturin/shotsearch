@@ -37,3 +37,4 @@ StatusBar { height: 1; padding: 0 1; background: $panel; color: $text-muted; }
 #categories { height: 1fr; }
 #messages { height: 1fr; }
 #profiles { height: 1fr; }
+#images-note { height: auto; padding: 0 1; color: $text-muted; }

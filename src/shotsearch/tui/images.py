@@ -6,6 +6,9 @@ starts, which is why this module is imported when the `tui` package is.
 """
 from __future__ import annotations
 
+import os
+import subprocess
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from PIL import Image as PILImage
@@ -22,6 +25,37 @@ RENDERERS = {
     "unicode": UnicodeImage,
 }
 FALLBACK_CELL = (10, 20)  # pixels per cell when the terminal does not say
+
+
+def _tmux(*args: str, run: Callable = subprocess.run) -> str:
+    try:
+        return run(["tmux", *args], capture_output=True, text=True, timeout=2, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def choose_renderer(requested: str = "auto", environ: Mapping[str, str] = os.environ,
+                    run: Callable = subprocess.run) -> tuple[str, str]:
+    """Which image renderer to use, and why (shown on the messages screen).
+
+    Outside tmux, "auto" is textual-image's own choice from what the terminal answered. Inside
+    tmux that answer comes from tmux, not from the terminal around it: a tmux built with Sixel
+    says yes even in kitty, which cannot draw Sixel, and kitty graphics are never detected
+    because tmux does not pass the reply back. So inside tmux ask tmux about the outer terminal.
+    """
+    if requested != "auto":
+        return requested, "chosen with --images (or SHOTSEARCH_TUI_IMAGES)"
+    if not environ.get("TMUX"):
+        return "auto", "what the terminal reported"
+    client = _tmux("display-message", "-p", "#{client_termname}\t#{client_termfeatures}", run=run)
+    termname, _, features = client.partition("\t")
+    passthrough = _tmux("show-options", "-Apv", "allow-passthrough", run=run)
+    if "kitty" in termname and passthrough in ("on", "all"):
+        return "kitty", f"inside tmux, in {termname}, with allow-passthrough {passthrough}"
+    if "sixel" in features.split(","):
+        return "sixel", f"inside tmux, which reports Sixel support for {termname}"
+    hint = " (set -g allow-passthrough on for kitty images)" if "kitty" in termname else ""
+    return "halfcell", f"inside tmux, in {termname or 'an unknown terminal'}{hint}"
 
 
 def cell_size() -> tuple[int, int]:

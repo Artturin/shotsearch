@@ -573,6 +573,7 @@ def test_prints_go_to_the_messages_screen(indexed):
             assert app.captured == ["plain output from a library", "a complaint on stderr"]
             screen = await open_screen(pilot, "exclamation_mark", "MessagesScreen")
             assert screen.query_one("#messages", TextArea).text == "plain output from a library\na complaint on stderr"
+            assert static_text(screen, "#images-note") == "Images: auto"  # which renderer is in use
     drive(scenario)
 
 
@@ -608,3 +609,36 @@ def test_slash_then_fast_typing_lands_in_the_search_field(indexed):
             await pilot.press("slash", "o", "s")  # a "/" in the search text is just text
             assert app.main.query_one("#query", Input).value == "nixos/os"
     drive(scenario)
+
+
+class FakeTmux:
+    """Answers `tmux display-message` / `show-options` as a tmux in some outer terminal would."""
+
+    def __init__(self, termname="xterm-kitty", features="bpaste,clipboard,RGB,sync", passthrough="off",
+                 fail=False):
+        self.answers = {"display-message": f"{termname}\t{features}", "show-options": passthrough}
+        self.fail = fail
+
+    def __call__(self, cmd, **kw):
+        import subprocess
+        if self.fail:
+            raise FileNotFoundError("tmux")
+        return subprocess.CompletedProcess(cmd, 0, stdout=self.answers[cmd[1]] + "\n")
+
+
+@pytest.mark.parametrize(("env", "tmux", "expected"), [
+    ({}, FakeTmux(), "auto"),                                               # not in tmux: the terminal's answer
+    ({"TMUX": "/tmp/t,1,0"}, FakeTmux(passthrough="off"), "halfcell"),     # kitty, no passthrough
+    ({"TMUX": "/tmp/t,1,0"}, FakeTmux(passthrough="on"), "kitty"),         # kitty with passthrough
+    ({"TMUX": "/tmp/t,1,0"}, FakeTmux(passthrough="all"), "kitty"),
+    ({"TMUX": "/tmp/t,1,0"}, FakeTmux("foot", "RGB,sixel,sync"), "sixel"),  # tmux says the outer one does Sixel
+    ({"TMUX": "/tmp/t,1,0"}, FakeTmux("xterm-256color", "RGB"), "halfcell"),
+    ({"TMUX": "/tmp/t,1,0"}, FakeTmux(fail=True), "halfcell"),             # cannot ask tmux
+])
+def test_auto_renderer_inside_tmux_asks_tmux_about_the_outer_terminal(env, tmux, expected):
+    from shotsearch.tui.images import choose_renderer
+    renderer, note = choose_renderer("auto", env, tmux)
+    assert renderer == expected and note
+    if expected == "halfcell" and "kitty" in tmux.answers["display-message"] and not tmux.fail:
+        assert "allow-passthrough on" in note  # says how to get real images
+    assert choose_renderer("unicode", env, tmux)[0] == "unicode"  # an explicit choice always wins
