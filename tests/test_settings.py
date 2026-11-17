@@ -202,6 +202,58 @@ def test_interrupted_reembed_is_discarded_for_another_target(app, pics):
     assert app.reembed(V2, dry_run=True).staged == 0
 
 
+def other_process(app, stubs_model_name=DEFAULT_MODEL):
+    """Another ShotSearch on the same index file, as a second `shotsearch index` process would be."""
+    from conftest import Stubs
+
+    from shotsearch.core import ShotSearch
+    return ShotSearch(app.db_path, models=Stubs().manager(), categories_path=app.categories_path,
+                      settings_path=app.settings_path)
+
+
+def test_images_indexed_during_a_reembed_get_the_new_model_too(app, pics, stubs, tmp_path):
+    """Indexed by another process while the re-embed runs: before the fix, the switch-over set
+    their embeddings to NULL, so they silently dropped out of description search."""
+    app.index(opts(pics))
+    late_folder = tmp_path / "late"
+    other = other_process(app)
+    added = []
+
+    def progress(event):
+        if event.stage is Stage.REEMBED and event.current == 5 and not added:  # the last of the planned ones
+            make_image(late_folder / "late.png", "green", (33, 33))
+            other.index(opts(late_folder))  # embedded with the old model by the other "process"
+            added.append(True)
+
+    report = app.reembed(V2, progress=progress, batch_size=2, jobs=1)
+    other.close()
+    assert report.applied and report.caught_up == 1 and report.embedded == 6
+    assert app.stats().model == V2 and embedding_sizes(app) == {10}  # every embedding from the new model
+    hits = app.search(SearchQuery("green", SearchMode.SEMANTIC, limit=2))  # equally green: either order
+    assert {Path(h.path).name for h in hits} == {"late.png", "green.png"}
+
+
+def test_reembed_gives_up_for_now_if_images_keep_arriving(app, pics, stubs, tmp_path, monkeypatch):
+    import shotsearch.core.reembed as reembed_module
+    app.index(opts(pics))
+    other = other_process(app)
+    count = [0]
+
+    def progress(event):  # every time it has caught up, another image arrives
+        if event.stage is Stage.REEMBED and event.current == event.total and event.path:
+            count[0] += 1
+            make_image(tmp_path / f"late{count[0]}" / "x.png", "blue", (20 + count[0], 20))
+            other.index(opts(tmp_path / f"late{count[0]}"))
+
+    monkeypatch.setattr(reembed_module, "CATCH_UP_ROUNDS", 2)
+    report = app.reembed(V2, progress=progress, batch_size=10, jobs=1)
+    assert report.unsettled and not report.applied
+    assert app.stats().model == DEFAULT_MODEL and embedding_sizes(app) == {8}  # nothing switched, nothing lost
+    other.close()
+    report = app.reembed(V2, batch_size=10, jobs=1)  # once things are quiet, the next run finishes
+    assert report.applied and report.staged == 5 + count[0] - 1 and embedding_sizes(app) == {10}
+
+
 def test_reembed_without_embeddings_is_not_needed(app):
     report = app.reembed(V2)
     assert not report.needed and not report.applied and report.model_from is None

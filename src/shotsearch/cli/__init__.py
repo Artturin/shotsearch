@@ -296,8 +296,13 @@ def cmd_reembed(app: ShotSearch, args):
         for path in report.missing:
             print(f"  missing  {tilde(path)}")
         return 0
+    if report.unsettled:
+        warn(f"images kept being added while it ran, so the index still uses {report.model_from}; "
+             f"the {report.embedded} embedded so far are kept: run `{PROG} reembed` again to finish")
+        return 1
     reused = f", {report.staged} more from an interrupted run" if report.staged else ""
-    print(f"index now uses {report.model_to}: embedded {report.embedded} image(s){reused}")
+    late = f" ({report.caught_up} indexed while it ran)" if report.caught_up else ""
+    print(f"index now uses {report.model_to}: embedded {report.embedded} image(s){late}{reused}")
     if report.missing:
         warn(f"{len(report.missing)} image(s) are missing from disk and have no embedding now; "
              f"`{PROG} index` drops them")

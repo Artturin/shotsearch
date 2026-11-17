@@ -151,10 +151,15 @@ def describe_reembed(reembed: ReembedReport) -> list[str]:
     elif reembed.applied:
         lines.append(f"The index now uses {reembed.model_to}: "
                      f"embedded {reembed.embedded + reembed.staged} image(s).")
+        if reembed.caught_up:
+            lines.append(f"  {reembed.caught_up} of them were indexed while it ran.")
         if reembed.missing:
             lines.append(f"  {len(reembed.missing)} image(s) are missing from disk and have no embedding now.")
         if reembed.errors:
             lines.append(f"  {reembed.errors} image(s) could not be embedded.")
+    elif reembed.unsettled:
+        lines.append(f"Not switched yet: images kept being added while it ran. The {reembed.embedded} embedded "
+                     f"so far are kept; run it again to finish. Search still uses {reembed.model_from}.")
     else:
         lines.append(f"Cancelled after {reembed.embedded} image(s). They are kept: Apply again to continue. "
                      f"Search still uses {reembed.model_from}.")

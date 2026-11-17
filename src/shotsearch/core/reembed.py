@@ -52,10 +52,77 @@ def _load(item: tuple[str, str], cancel: CancelToken | None):
         return h, path, None, f"{type(e).__name__}: {e}"
 
 
+CATCH_UP_ROUNDS = 3  # times images that arrived during a run are embedded before giving up for now
+
+
+class _Stager:
+    """Embeds images with the target model into the staging table, batch by batch."""
+
+    def __init__(self, con, models: ModelManager, cats: dict[str, str], target: str, report: ReembedReport,
+                 batch_size: int, jobs: int, progress: ProgressCallback | None, cancel: CancelToken | None):
+        self.con, self.models, self.cats, self.target, self.report = con, models, cats, target, report
+        self.batch_size, self.jobs, self.progress, self.cancel = batch_size, jobs, progress, cancel
+        self.emb = self.cat_emb = None
+        self.done = self.total = 0
+
+    def _load(self):
+        if self.emb is None:
+            if self.progress:
+                self.progress(ProgressEvent(Stage.MODELS, message="loading models"))
+            self.emb = self.models.embedder(self.target)
+            self.cat_emb = self.emb.texts(list(self.cats.values()))
+
+    def stage(self, todo: list[tuple[str, str]]) -> bool:
+        """Embed and stage `todo`; False if cancelled (the unfinished batch is dropped, staged ones stay)."""
+        import numpy as np
+        self._load()
+        self.total += len(todo)
+        if self.progress:
+            self.progress(ProgressEvent(Stage.REEMBED, current=self.done, total=self.total))
+        cat_names = list(self.cats)
+        pool = ThreadPoolExecutor(max_workers=self.jobs)
+        try:
+            for batch in chunks(todo, self.batch_size):
+                rows, images = [], []
+                for result in pool.map(lambda item: _load(item, self.cancel), batch):
+                    if result is None:
+                        continue
+                    h, path, im, error = result
+                    rows.append({"hash": h, "model": self.target, "embedding": None, "category": None,
+                                 "category_score": None, "error": error})
+                    if im is not None:
+                        images.append(im)
+                    self.done += 1
+                    if self.progress:
+                        self.progress(ProgressEvent(Stage.REEMBED, current=self.done, total=self.total, path=path))
+                if self.cancel and self.cancel.cancelled:
+                    return False
+                ok = [r for r in rows if r["error"] is None]
+                embedded = []
+                for r, vec in zip(ok, embed_each(self.emb, images)):
+                    if isinstance(vec, Exception):
+                        r["error"] = f"embedding failed: {vec}"
+                    else:
+                        embedded.append((r, vec))
+                if embedded:
+                    vecs = np.stack([vec for _, vec in embedded])
+                    labels = classify(vecs, self.cat_emb, cat_names, self.emb.scale)
+                    for (r, _), vec, (cat, score) in zip(embedded, vecs, labels):
+                        r["embedding"] = vec.astype(np.float32).tobytes()
+                        r["category"], r["category_score"] = cat, score
+                with self.con:
+                    self.con.executemany("INSERT OR REPLACE INTO reembed VALUES "
+                                         "(:hash, :model, :embedding, :category, :category_score, :error)", rows)
+                self.report.embedded += len(rows)
+                self.report.errors += sum(1 for r in rows if r["error"])
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return True
+
+
 def reembed(con, models: ModelManager, cats: dict[str, str], target: str, *, dry_run: bool = False,
             batch_size: int = 16, jobs: int = 1, progress: ProgressCallback | None = None,
             cancel: CancelToken | None = None) -> ReembedReport:
-    import numpy as np
     current = stored_model(con) if has_embeddings(con) else None
     report = ReembedReport(model_from=current, model_to=target, dry_run=dry_run)
     if not report.needed:
@@ -71,64 +138,41 @@ def reembed(con, models: ModelManager, cats: dict[str, str], target: str, *, dry
     if dry_run:
         return report
 
-    if todo:
-        if progress:
-            progress(ProgressEvent(Stage.MODELS, message="loading models"))
-        emb = models.embedder(target)
-        cat_names = list(cats)
-        cat_emb = emb.texts(list(cats.values()))
-        if progress:
-            progress(ProgressEvent(Stage.REEMBED, current=0, total=len(todo)))
-        pool = ThreadPoolExecutor(max_workers=jobs)
-        try:
-            done = 0
-            for batch in chunks(todo, batch_size):
-                rows, images = [], []
-                for result in pool.map(lambda item: _load(item, cancel), batch):
-                    if result is None:
-                        continue
-                    h, path, im, error = result
-                    rows.append({"hash": h, "model": target, "embedding": None, "category": None,
-                                 "category_score": None, "error": error})
-                    if im is not None:
-                        images.append(im)
-                    done += 1
-                    if progress:
-                        progress(ProgressEvent(Stage.REEMBED, current=done, total=len(todo), path=path))
-                if cancel and cancel.cancelled:
-                    report.cancelled = True  # the unfinished batch is dropped; staged ones stay
-                    return report
-                ok = [r for r in rows if r["error"] is None]
-                embedded = []
-                for r, vec in zip(ok, embed_each(emb, images)):
-                    if isinstance(vec, Exception):
-                        r["error"] = f"embedding failed: {vec}"
-                    else:
-                        embedded.append((r, vec))
-                if embedded:
-                    vecs = np.stack([vec for _, vec in embedded])
-                    for (r, _), vec, (cat, score) in zip(embedded, vecs, classify(vecs, cat_emb, cat_names, emb.scale)):
-                        r["embedding"] = vec.astype(np.float32).tobytes()
-                        r["category"], r["category_score"] = cat, score
-                with con:
-                    con.executemany("INSERT OR REPLACE INTO reembed VALUES "
-                                    "(:hash, :model, :embedding, :category, :category_score, :error)", rows)
-                report.embedded += len(rows)
-                report.errors += sum(1 for r in rows if r["error"])
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
-    if cancel and cancel.cancelled:
+    stager = _Stager(con, models, cats, target, report, batch_size, jobs, progress, cancel)
+    if todo and not stager.stage(todo):
         report.cancelled = True
         return report
 
-    # Every image has its new embedding (or is known not to get one): switch over at once.
-    with con:
-        con.execute("UPDATE files SET embedding = (SELECT r.embedding FROM reembed r WHERE r.hash = files.hash)")
-        con.execute("UPDATE files SET (category, category_score) = (SELECT r.category, r.category_score "
-                    "FROM reembed r WHERE r.hash = files.hash) "
-                    "WHERE hash IN (SELECT hash FROM reembed WHERE embedding IS NOT NULL)")
-        set_meta(con, "embed_model", target)
-        set_meta(con, "categories", categories_fingerprint(cats))
-        con.execute("DELETE FROM reembed")
-    report.applied = True
+    # Switch over only when every image has its new embedding: images indexed meanwhile (another
+    # process, or another writer in this one) are embedded too, checked again under the write lock.
+    for _ in range(CATCH_UP_ROUNDS + 1):
+        if cancel and cancel.cancelled:
+            report.cancelled = True
+            return report
+        con.execute("BEGIN IMMEDIATE")  # no other writer from here to the commit
+        try:
+            late, missing, _ = _todo(con, target)
+            if not late:
+                con.execute("UPDATE files SET embedding = "
+                            "(SELECT r.embedding FROM reembed r WHERE r.hash = files.hash)")
+                con.execute("UPDATE files SET (category, category_score) = (SELECT r.category, r.category_score "
+                            "FROM reembed r WHERE r.hash = files.hash) "
+                            "WHERE hash IN (SELECT hash FROM reembed WHERE embedding IS NOT NULL)")
+                set_meta(con, "embed_model", target)
+                set_meta(con, "categories", categories_fingerprint(cats))
+                con.execute("DELETE FROM reembed")
+                con.commit()
+                report.missing = missing
+                report.applied = True
+                return report
+            con.rollback()  # embed them without holding the lock, then check again
+        except BaseException:
+            if con.in_transaction:
+                con.rollback()
+            raise
+        report.caught_up += len(late)
+        if not stager.stage(late):
+            report.cancelled = True
+            return report
+    report.unsettled = True  # still changing: everything staged is kept, the next run finishes
     return report

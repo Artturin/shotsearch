@@ -233,6 +233,8 @@ class ReembedReport:
     errors: int = 0            # of those, how many could not be read or embedded
     applied: bool = False      # the index now uses model_to
     cancelled: bool = False    # stopped early; what was embedded is kept for the next run
+    caught_up: int = 0         # of `embedded`, images that were indexed while the run was going on
+    unsettled: bool = False    # images kept arriving: not switched yet; staged work is kept for the next run
     dry_run: bool = False
 
     @property
