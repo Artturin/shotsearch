@@ -87,6 +87,45 @@ The number shown next to a category is how clearly it won against the other
 categories (softmax, 0 to 1). `index` and `stats` warn when `categories.json`
 has changed since the images were labelled.
 
+## Configuration
+
+Which models are used is set in `~/.config/shotsearch/config.json`. Every key is
+optional, and without the file everything runs on the defaults.
+
+```json
+{
+  "embedding_model": "google/siglip2-base-patch16-256",
+  "device": "auto",
+  "ocr": { "Rec.ocr_version": "PP-OCRv5", "Rec.model_type": "mobile", "Rec.lang_type": "korean" }
+}
+```
+
+```sh
+ss config --init            # write a config.json describing what is in use now
+ss config                   # show the settings and the model the index was built with
+ss reembed -n               # after changing embedding_model: what would be embedded again
+ss reembed                  # switch the index to it; the OCR text is kept
+ss index --redo-ocr DIR     # after changing ocr: redo only the images with text from other settings
+```
+
+- **`embedding_model`**: any SigLIP checkpoint on Hugging Face; it is downloaded
+  on first use. An index holds embeddings from one model. If the file asks for
+  another, `index` keeps using the index's model and warns until you run
+  `reembed`. That recomputes only embeddings and categories (OCR is most of
+  indexing time, and is not repeated), keeps search working on the old
+  embeddings until it is finished, and continues where it stopped if interrupted.
+- **`device`**: `auto`, `cpu`, `cuda`, ... for the embedding model.
+- **`ocr`**: RapidOCR parameters as they are. The ones above pick the
+  recognition model; the default is PP-OCRv6 small, which is bundled and covers
+  Latin scripts, Chinese and Japanese. Other models are downloaded by RapidOCR
+  on first use, into its package directory. `stats` and `index` say how many
+  images still have text from other settings.
+- Flags override the file for one run: `--model`, `--device`, and
+  `--ocr-params` (merged over `ocr`).
+
+In the GUI the same settings are under File > Settings (`Ctrl+,`): Preview is a
+dry run, Apply writes the file and re-embeds if the model changed.
+
 ## GUI
 
 ```sh
@@ -102,8 +141,11 @@ ss gui                      # same --db / SHOTSEARCH_DB as the CLI
   on a result copies its path.
 - Index panel: folder, dry run, progress with the current file, cancel, and a
   summary. A cancelled run keeps what it had committed; run it again to continue.
+  "Redo text with the current OCR settings" re-analyses images whose text came
+  from other OCR settings.
 - File > Edit categories: change `categories.json`, preview the effect (a dry
   run), then apply.
+- File > Settings: embedding model, device and OCR model (see Configuration).
 - SigLIP is loaded on the first hybrid or description search and stays loaded;
   the status bar shows its state (not loaded, loading, ready) and the index size.
 - Window size, splitter positions, search mode and recent folders are kept in
@@ -128,9 +170,9 @@ src/shotsearch/
 
 Both frontends hold one `shotsearch.core.ShotSearch` and call the same methods.
 Every operation that changes something (`index`, `prune`, `recategorize`,
-writing categories) takes `dry_run` and then returns the same plan object
-without writing. Another frontend, such as a terminal UI, goes next to `cli/`
-and `gui/` and needs nothing changed in `core/`.
+`reembed`, writing categories or settings) takes `dry_run` and then returns the
+same plan object without writing. Another frontend, such as a terminal UI, goes
+next to `cli/` and `gui/` and needs nothing changed in `core/`.
 
 ## Notes and limits (v1)
 
@@ -144,7 +186,7 @@ and `gui/` and needs nothing changed in `core/`.
 - Queries and category prompts are lowercased before embedding, as SigLIP expects.
 - Very tall scrolling screenshots get scaled down before OCR. Try
   `--ocr-params '{"Global.max_side_len": 4000}'`.
-- The index is tied to one embedding model. To switch models, start a new index
-  with `--db`.
+- The index is tied to one embedding model at a time. `reembed` switches it
+  (see Configuration); searching with a model other than the index's is not possible.
 - `description` is already in the schema and full-text index, ready for
   `image-describe` (ollama) output on images that are hard to classify.
