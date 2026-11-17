@@ -496,11 +496,38 @@ def test_models_screen_redo_ocr_preview_then_run(indexed, pics, stubs):
             screen = await open_screen(pilot, "m", "ModelsScreen")
             await pilot.press("o")
             await until(pilot, lambda: screen.armed == "ocr")
-            assert "5 image(s) in this profile's folders would be analysed again" in static_text(screen, "#outcome")
+            assert "5 image(s) would be read again with the current OCR settings" in static_text(screen, "#outcome")
             assert indexed.pending().stale_ocr == 5
             await pilot.press("enter")
             await until(pilot, lambda: not screen.busy and "Done." in static_text(screen, "#outcome"))
             assert indexed.pending().stale_ocr == 0 and stubs.ocr.params == {"Rec.lang_type": "korean"}
+    drive(scenario)
+
+
+def test_redo_ocr_says_everything_it_will_do_and_removes_nothing(indexed, pics, stubs):
+    """Before the fix the preview counted new files as "analysed again" and the run, a normal index
+    run, also deleted the entries of files that were gone, which the preview never mentioned."""
+    from shotsearch.core import Settings
+
+    async def scenario():
+        indexed.write_settings(Settings(ocr={"Rec.lang_type": "korean"}, folders=(str(pics),)))
+        make_image(pics / "new.png", "blue", (44, 44))
+        (pics / "green.png").unlink()  # its folder still has other pictures: a real deletion
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            screen = await open_screen(pilot, "m", "ModelsScreen")
+            await pilot.press("o")
+            await until(pilot, lambda: screen.armed == "ocr")
+            text = static_text(screen, "#outcome")
+            assert "4 image(s) would be read again with the current OCR settings" in text
+            assert "1 new image(s) in this profile's folders would be indexed as well." in text
+            assert "1 entr(y/ies) whose file is gone would be kept; nothing is removed here." in text
+            await pilot.press("enter")
+            await until(pilot, lambda: not screen.busy and "Done." in static_text(screen, "#outcome"))
+            assert "kept" in static_text(screen, "#outcome")
+            assert indexed.get_image(pics / "new.png").ocr_text  # the new file was indexed
+            assert indexed.stats().total == 6  # green.png's entry is still there
+            assert indexed.pending().stale_ocr == 1  # that kept entry: its file is gone, its text cannot be redone
     drive(scenario)
 
 

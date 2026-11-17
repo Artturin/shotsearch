@@ -370,6 +370,32 @@ class CategoriesScreen(SubScreen):
 # models
 # --------------------------------------------------------------------------- #
 
+def redo_ocr_options() -> IndexOptions:
+    """An index run of the profile's folders that redoes text read with other OCR settings. It keeps
+    the entries of files that are gone: this action is about text, not about cleaning up."""
+    return IndexOptions(redo_ocr=True, keep_missing=True)
+
+
+def describe_redo_ocr_preview(plan) -> tuple[str, bool]:
+    """(what a redo-OCR run would do, whether there is anything to run)."""
+    redo = sum(1 for it in plan.analyse if it.row_id is not None)
+    new = len(plan.analyse) - redo
+    if not plan.analyse:
+        return "Nothing to redo: no image in this profile's folders has text from other OCR settings.", False
+    lines = ["Preview: nothing has been written.",
+             f"{redo} image(s) would be read again with the current OCR settings (or because they changed)."]
+    if new:
+        lines.append(f"{new} new image(s) in this profile's folders would be indexed as well.")
+    if plan.moved or plan.duplicates or plan.touched:
+        lines.append(f"{len(plan.moved)} moved, {plan.duplicates} duplicate and {len(plan.touched)} touched "
+                     "file(s) would be updated without analysing them.")
+    if plan.missing or plan.held_back:
+        gone = len(plan.missing) + sum(len(h.entries) for h in plan.held_back)
+        lines.append(f"{gone} entr(y/ies) whose file is gone would be kept; nothing is removed here.")
+    lines += ["", "Press enter to run it."]
+    return "\n".join(lines), True
+
+
 def load_models(core: ShotSearch):
     return core.settings(), core.pending(), [str(f) for f in core.folders()]
 
@@ -429,7 +455,7 @@ class ModelsScreen(SubScreen):
         if what == "reembed":
             fn = functools.partial(self.core.reembed, dry_run=True)
         else:
-            fn = functools.partial(self.core.index, IndexOptions(redo_ocr=True), dry_run=True)
+            fn = functools.partial(self.core.index, redo_ocr_options(), dry_run=True)
         self.run_task(f"preview-{what}", self._request, fn)
 
     def action_run(self):
@@ -444,7 +470,7 @@ class ModelsScreen(SubScreen):
         if what == "reembed":
             fn = functools.partial(self.core.reembed, jobs=default_jobs(), cancel=self._cancel)
         else:
-            fn = functools.partial(self.core.index, IndexOptions(redo_ocr=True), cancel=self._cancel)
+            fn = functools.partial(self.core.index, redo_ocr_options(), cancel=self._cancel)
         self.run_task(f"run-{what}", self._request, fn, with_progress=True)
 
     def action_cancel(self):
@@ -484,19 +510,15 @@ class ModelsScreen(SubScreen):
                 outcome.update("Nothing to re-embed: the index already uses the configured model "
                                "(or has no embeddings yet).")
         elif kind == "preview-ocr":
-            count = len(result.plan.analyse)
-            if count:
-                self.armed = "ocr"
-                outcome.update(f"Preview: nothing has been written.\n{count} image(s) in this profile's folders "
-                               "would be analysed again with the current OCR settings.\n\nPress enter to run it.")
-            else:
-                outcome.update("Nothing to redo: no image in this profile's folders has text from other OCR settings.")
+            text, runnable = describe_redo_ocr_preview(result.plan)
+            self.armed = "ocr" if runnable else None
+            outcome.update(text)
         else:
             self._cancel = None
             if kind == "run-reembed":
                 outcome.update("\n".join(describe_reembed(result)))
             else:
-                outcome.update(summarize_index(result, keep_missing=False))
+                outcome.update(summarize_index(result, keep_missing=True))
             self.query_one("#bar", ProgressBar).update(total=100, progress=0 if result.cancelled else 100)
             self.app.index_changed()
             self.run_task("load", 0, functools.partial(load_models, self.core))
