@@ -2,3 +2,8 @@ test-pics
 dbdir
 HF
 **/__pycache__
+result
+result-*
+/target
+.direnv
+.envrc
