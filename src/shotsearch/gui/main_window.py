@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QModelIndex, QSettings, QSize, Qt, QUrl, Slot
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QDesktopServices, QGuiApplication, QKeySequence
-from PySide6.QtWidgets import QDockWidget, QInputDialog, QLabel, QMainWindow, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDockWidget, QInputDialog, QMainWindow, QSplitter, QVBoxLayout, QWidget
 
 from shotsearch.common.actions import CategoriesOutcome, SettingsOutcome
 from shotsearch.common.overview import Overview, load_overview
@@ -28,6 +28,7 @@ from shotsearch.core import (
 from shotsearch.gui.categories_dialog import CategoriesDialog
 from shotsearch.gui.detail_pane import DetailPane
 from shotsearch.gui.index_panel import IndexPanel
+from shotsearch.gui.plain import plain_label, plain_tooltip
 from shotsearch.gui.results import ResultsModel, ResultsView
 from shotsearch.gui.search_bar import SearchBar
 from shotsearch.gui.settings_dialog import SettingsDialog
@@ -94,8 +95,8 @@ class MainWindow(QMainWindow):
         self.index_dock.hide()
 
         # -- status bar: transient messages left, model state and index stats right
-        self.model_label = QLabel(self)
-        self.stats_label = QLabel(self)
+        self.model_label = plain_label(self)
+        self.stats_label = plain_label(self)
         self.statusBar().addPermanentWidget(self.stats_label)
         self.statusBar().addPermanentWidget(self.model_label)
 
@@ -437,7 +438,7 @@ class MainWindow(QMainWindow):
         pending = overview.pending
         self._index_model = pending.index_model if pending else st.model
         self.stats_label.setText(stats_text(overview))
-        self.stats_label.setToolTip(overview.problem or f"{st.db_path}\nmodel: {st.model or '-'}")
+        self.stats_label.setToolTip(plain_tooltip(overview.problem or f"{st.db_path}\nmodel: {st.model or '-'}"))
         self.search_bar.set_categories(overview.categories)
         self.index_panel.set_profile_folders(overview.folders)
 
@@ -445,12 +446,12 @@ class MainWindow(QMainWindow):
     def on_overview_failed(self, request: int, error: Exception):
         if request == self._overview_request:
             self.stats_label.setText("index unreadable")
-            self.stats_label.setToolTip(str(error))
+            self.stats_label.setToolTip(plain_tooltip(str(error)))
 
     @Slot(object)
     def on_model_status_changed(self, status: ModelStatus):
         self.model_label.setText(model_status_text(status))
-        self.model_label.setToolTip(status.message or (status.model or ""))
+        self.model_label.setToolTip(plain_tooltip(status.message or (status.model or "")))
 
     @Slot(str)
     def on_status_message(self, text: str):

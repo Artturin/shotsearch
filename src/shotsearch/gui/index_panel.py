@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from shotsearch.common.actions import run_index
 from shotsearch.common.text import progress_text, summarize_index
 from shotsearch.core import CancelToken, IndexOptions, IndexReport, ProgressEvent, ShotSearch, Stage
+from shotsearch.gui.plain import plain_label, plain_tooltip
 from shotsearch.gui.workers import Task, TaskRunner
 
 MAX_RECENT_FOLDERS = 10
@@ -71,7 +72,7 @@ class IndexPanel(QWidget):
         self.progress_bar = QProgressBar(self)
         self.progress_bar.setRange(0, 1)
         self.progress_bar.setValue(0)
-        self.file_label = QLabel(self)  # the file being worked on
+        self.file_label = plain_label(self)  # the file being worked on
         self.file_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)  # elide, don't widen
         self.summary_edit = QPlainTextEdit(self)
         self.summary_edit.setReadOnly(True)
@@ -175,7 +176,7 @@ class IndexPanel(QWidget):
         self._current_file = text
         metrics = QFontMetrics(self.file_label.font())
         self.file_label.setText(metrics.elidedText(text, Qt.TextElideMode.ElideMiddle, max(self.file_label.width(), 80)))
-        self.file_label.setToolTip(text)
+        self.file_label.setToolTip(plain_tooltip(text))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

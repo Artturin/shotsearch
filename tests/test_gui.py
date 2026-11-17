@@ -12,7 +12,7 @@ pytest.importorskip("pytestqt")
 
 from PySide6.QtCore import QLoggingCategory, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QKeySequence, QPixmap
-from PySide6.QtWidgets import QInputDialog, QListView
+from PySide6.QtWidgets import QInputDialog, QLabel, QListView
 
 from shotsearch.core import (
     DEFAULT_MODEL,
@@ -928,3 +928,30 @@ def test_only_the_wayland_text_input_warnings_are_filtered():
     noisy = QLoggingCategory("qt.qpa.wayland.textinput")
     assert not noisy.isWarningEnabled() and noisy.isCriticalEnabled()
     assert QLoggingCategory("qt.qpa.wayland").isWarningEnabled()  # the rest of the platform plugin still speaks up
+
+
+def test_data_that_looks_like_html_is_shown_as_text(qtbot, app, pics, stubs, settings):
+    """Qt renders text that merely looks like HTML as rich text: a file named "<b>x</b>.png" showed
+    in bold (or its tags vanished) in labels and tool tips."""
+    from shotsearch.gui.plain import plain_tooltip
+    from shotsearch.gui.settings_dialog import SettingsDialog
+
+    odd = make_image(pics / "<b>x</b>.png", "blue", (21, 21))
+    stubs.ocr.texts[(21, 21)] = "<i>italic?</i>"
+    app.index(IndexOptions(paths=[pics]))
+    window = MainWindow(app, settings)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+    search(qtbot, window, "italic", SearchMode.TEXT, expect=1)
+    tooltip = window.results_model.index(0).data(Qt.ItemDataRole.ToolTipRole)
+    assert "&lt;b&gt;x&lt;/b&gt;.png" in tooltip and "<b>" not in tooltip  # escaped
+    window.results_view.setCurrentIndex(window.results_model.index(0))
+    qtbot.waitUntil(lambda: window.detail_pane.text_edit.toPlainText() == "<i>italic?</i>", timeout=WAIT)
+    assert window.detail_pane.path_label.text() == str(odd)
+
+    labels = [*window.detail_pane.findChildren(QLabel), window.stats_label, window.model_label,
+              window.index_panel.file_label, SettingsDialog(app, window.runner, window).index_model_label]
+    data_labels = [label for label in labels if label.parent() is not None and label.text() != "Folder"]
+    assert data_labels and all(label.textFormat() == Qt.TextFormat.PlainText for label in data_labels)
+    assert plain_tooltip("a\n<b>") == "<p style='white-space:pre-wrap'>a\n&lt;b&gt;</p>"

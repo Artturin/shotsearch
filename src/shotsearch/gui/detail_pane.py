@@ -9,7 +9,6 @@ from PySide6.QtCore import QRectF, QSize, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
-    QLabel,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
@@ -22,6 +21,7 @@ from shotsearch.common.overview import lookup
 from shotsearch.common.text import category_label, match_label
 from shotsearch.core import ImageRecord, SearchResult, ShotSearch
 from shotsearch.gui.images import decode_scaled
+from shotsearch.gui.plain import plain_label
 from shotsearch.gui.workers import Task, TaskRunner
 
 PREVIEW_MAX = 2048  # device pixels on the longer side; enough for a pane on a 4K output
@@ -90,11 +90,11 @@ class DetailPane(QWidget):
         self._request = 0  # the newest detail request; results of older ones are dropped
 
         self.preview = ImagePreview(self)
-        self.path_label = QLabel(self)
+        self.path_label = plain_label(self)
         self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.path_label.setWordWrap(True)
-        self.category_label = QLabel(self)
-        self.info_label = QLabel(self)
+        self.category_label = plain_label(self)
+        self.info_label = plain_label(self)
         self.info_label.setWordWrap(True)
         self.text_edit = QPlainTextEdit(self)
         self.text_edit.setReadOnly(True)  # still selectable and copyable

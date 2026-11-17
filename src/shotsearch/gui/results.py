@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from shotsearch.common.text import category_label, match_label
 from shotsearch.core import SearchResult
+from shotsearch.gui.plain import plain_tooltip
 from shotsearch.gui.thumbnails import ThumbnailLoader
 
 ModelIndex = QModelIndex | QPersistentModelIndex
@@ -58,7 +59,7 @@ class ResultsModel(QAbstractListModel):
             return self._thumbnails.pixmap(result.path)  # queues the decode on first use
         if role == Qt.ItemDataRole.ToolTipRole:
             lines = [result.path, category_label(result), match_label(result), result.snippet_plain]
-            return "\n".join(line for line in lines if line)
+            return plain_tooltip("\n".join(line for line in lines if line))
         if role == ResultsModel.ResultRole:
             return result
         return None

@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QListWidget,
     QPlainTextEdit,
@@ -40,6 +39,7 @@ from shotsearch.core import (
     available_ocr_models,
     ocr_model_params,
 )
+from shotsearch.gui.plain import plain_label
 from shotsearch.gui.workers import Task, TaskRunner
 
 DEVICES = ("auto", "cpu", "cuda")
@@ -66,7 +66,7 @@ class SettingsDialog(QDialog):
         self.model_combo.addItems(KNOWN_MODELS)
         self.model_combo.lineEdit().setPlaceholderText("Not set: keep the model the index was built with")
         self.model_combo.setToolTip("A SigLIP model from Hugging Face. Larger ones search better and are slower.")
-        self.index_model_label = QLabel(self)
+        self.index_model_label = plain_label(self)
         self.device_combo = QComboBox(self)
         self.device_combo.setEditable(True)
         self.device_combo.addItems(DEVICES)
