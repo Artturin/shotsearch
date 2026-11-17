@@ -881,6 +881,58 @@ def test_settings_dialog_locations_reopen_the_profile(qtbot, profile_window, pic
     assert dialog.folders_list.count() == 0
 
 
+def test_changing_the_index_file_in_the_modal_settings_dialog(qtbot, profile_window, tmp_path):
+    """Through File > Settings, i.e. inside the dialog's exec(): the window used to delete the
+    dialog (to reopen the profile) while that exec() was still running."""
+    w = profile_window
+    seen = {}
+
+    def apply_inside_the_dialog():
+        dialog = w._settings_dialog
+        seen["dialog"] = dialog
+        dialog.db_edit.setText(str(tmp_path / "moved.db"))
+        qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
+
+    def safety_net():  # if the dialog is still open after this long, the test fails rather than hangs
+        dialog = w._settings_dialog
+        if dialog is not None and dialog.isVisible():
+            seen["stuck"] = True
+            dialog.reject()
+
+    safety = QTimer(w)  # stopped below: it must not fire later, during another test
+    safety.setSingleShot(True)
+    safety.timeout.connect(safety_net)
+    safety.start(4000)
+    QTimer.singleShot(0, apply_inside_the_dialog)
+    w.settings_action.trigger()  # returns when the dialog's exec() ends
+    safety.stop()
+    qtbot.waitUntil(lambda: w.core.db_path == tmp_path / "moved.db", timeout=WAIT)
+    assert "stuck" not in seen and seen["dialog"].isHidden()  # closed once the profile was reopened
+    assert w.statusBar().currentMessage() == f"Now using {tmp_path / 'moved.db'}"
+    qtbot.waitUntil(lambda: w.stats_label.text().startswith("0 images"), timeout=WAIT)
+
+    def look_and_close():  # opened again: the same dialog, now on the reopened profile
+        dialog = w._settings_dialog
+        seen["db"] = dialog.db_edit.text()
+        dialog.reject()
+
+    QTimer.singleShot(0, look_and_close)
+    w.settings_action.trigger()
+    assert w._settings_dialog is seen["dialog"] and seen["db"] == str(tmp_path / "moved.db")
+
+
+def test_switching_profile_repoints_the_dialogs(qtbot, profile_window):
+    w = profile_window
+    QTimer.singleShot(0, lambda: w._categories_dialog.reject())
+    w.categories_action.trigger()
+    QTimer.singleShot(0, lambda: w._settings_dialog.reject())
+    w.settings_action.trigger()
+    dialogs = (w._categories_dialog, w._settings_dialog)
+    assert w.switch_profile("work")
+    assert (w._categories_dialog, w._settings_dialog) == dialogs  # the same objects, alive
+    assert all(d._core is w.core for d in dialogs)
+
+
 def test_recent_folders_are_per_profile_and_the_last_profile_is_remembered(qtbot, profile_window, settings, tmp_path):
     w = profile_window
     w.index_panel.set_recent_folders(["/default/a", "/default/b"])

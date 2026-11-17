@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QModelIndex, QSettings, QSize, Qt, QUrl, Slot
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QDesktopServices, QGuiApplication, QKeySequence
-from PySide6.QtWidgets import QDockWidget, QInputDialog, QMainWindow, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QDockWidget, QInputDialog, QMainWindow, QSplitter, QVBoxLayout, QWidget
 
 from shotsearch.common.actions import CategoriesOutcome, SettingsOutcome
 from shotsearch.common.overview import Overview, load_overview
@@ -241,11 +241,6 @@ class MainWindow(QMainWindow):
         # stop everything that still uses the old index; results that arrive later are stale
         self._search_request += 1
         self._overview_request += 1
-        for dialog in (self._categories_dialog, self._settings_dialog):
-            if dialog is not None:
-                dialog.cancel()
-                dialog.deleteLater()
-        self._categories_dialog = self._settings_dialog = None
         self.index_panel.cancel()
         self.runner.drain()
 
@@ -256,6 +251,9 @@ class MainWindow(QMainWindow):
             old.close()
         self.detail_pane.set_core(core)
         self.index_panel.set_core(core)
+        for dialog in (self._categories_dialog, self._settings_dialog):  # re-pointed, never deleted: one of
+            if dialog is not None:                                       # them may be the caller, in exec()
+                dialog.set_core(core)
         self.results_model.set_results([])
         self.thumbnails.invalidate()
         self.search_bar.set_categories([])
@@ -424,7 +422,11 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def on_settings_applied(self, outcome: SettingsOutcome):
         if "db" in outcome.diff.changed and not outcome.diff.dry_run and self._open_profile is not None:
-            self.switch_profile(self._core.profile.name)  # the index file changed: reopen on the new one
+            # the index file changed: close the dialog (it showed the old index), reopen on the new one
+            if self._settings_dialog is not None and self._settings_dialog.isVisible():
+                self._settings_dialog.done(QDialog.DialogCode.Accepted)
+            if self.switch_profile(self._core.profile.name):
+                self.statusBar().showMessage(f"Now using {self._core.db_path}", 5000)
             return
         self.refresh_overview()
         if outcome.reembed is not None and outcome.reembed.applied and self.search_bar.has_query():

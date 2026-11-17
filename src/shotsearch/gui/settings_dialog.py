@@ -375,3 +375,13 @@ class SettingsDialog(QDialog):
         """Stop a re-embed that is still running (the dialog or the window is closing)."""
         if self._cancel is not None:
             self._cancel.cancel()
+
+    def set_core(self, core: ShotSearch):
+        """Work on another index from now on (the window switched profile). What is still running for
+        the old one is cancelled and its result ignored; the form is filled again when the dialog opens."""
+        self.cancel()
+        self._core = core
+        self._request += 1
+        self._set_busy(False)
+        self.preview_edit.clear()
+        self.set_index_model(None)
