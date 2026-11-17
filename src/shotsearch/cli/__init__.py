@@ -46,6 +46,9 @@ from shotsearch.core import (
     default_jobs,
 )
 
+GUI_MISSING = ("the GUI needs PySide6, which is not installed. Install the `gui` extra: "
+               "`uv sync --extra gui`, or `pip install 'shotsearch[gui]'`")
+
 
 def error_message(e: ShotsearchError) -> str:
     """Core errors in the CLI's words (flags and subcommands the core knows nothing about)."""
@@ -231,6 +234,16 @@ def cmd_categories(app: ShotSearch, args):
     return 0
 
 
+def cmd_gui(_app: ShotSearch, args):
+    try:
+        from shotsearch.gui import run
+    except ImportError as e:
+        if (e.name or "").split(".")[0] != "PySide6":
+            raise
+        die(GUI_MISSING)
+    return run(db_path=args.db, device=args.device)
+
+
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
@@ -331,6 +344,9 @@ def build_parser():
     p.add_argument("-v", "--verbose", action="store_true", help="list the removed entries")
     p.set_defaults(func=cmd_prune)
 
+    p = sub.add_parser("gui", help="open the graphical interface (needs the `gui` extra)")
+    p.add_argument("--device", default="auto", help="torch device: auto, cpu, cuda (default: auto)")
+    p.set_defaults(func=cmd_gui)
     return ap
 
 

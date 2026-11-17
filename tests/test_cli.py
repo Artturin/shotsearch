@@ -1,5 +1,6 @@
 """The command-line frontend: argument parsing, output formats, exit codes."""
 import json
+import sys
 
 import pytest
 from conftest import CATEGORIES
@@ -194,3 +195,24 @@ def test_pick_pipes_results_through_fzf(run, pics, monkeypatch):
     code, out, _ = run("pick", "-c", "greenish")
     assert (code, out) == (0, f"{pics / 'green.png'}\n")
     assert seen["cmd"][0] == "fzf" and "chafa" in seen["cmd"][3]
+
+
+def test_gui_without_the_extra_explains_what_to_install(run, monkeypatch):
+    # as if PySide6 were not installed: forget the GUI package and make every PySide6 import fail
+    for name in list(sys.modules):
+        if name == "shotsearch.gui" or name.startswith("shotsearch.gui."):
+            monkeypatch.delitem(sys.modules, name)
+        elif name == "PySide6" or name.startswith("PySide6."):
+            monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.setitem(sys.modules, "PySide6", None)
+    code, out, err = run("gui")
+    assert code == 1 and out == ""
+    assert err.startswith("shotsearch: error: the GUI needs PySide6") and "uv sync --extra gui" in err
+
+
+def test_gui_subcommand_starts_the_gui_with_the_chosen_index(run, monkeypatch, tmp_path):
+    gui = pytest.importorskip("shotsearch.gui")
+    started = []
+    monkeypatch.setattr(gui, "run", lambda **kw: started.append(kw) or 0)
+    assert run("gui", "--device", "cpu") == (0, "", "")
+    assert started == [{"db_path": tmp_path / "index.db", "device": "cpu"}]

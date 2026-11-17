@@ -1,0 +1,363 @@
+"""The main window: search bar and results on the left, details on the right, indexing in a dock."""
+from __future__ import annotations
+
+import functools
+from dataclasses import dataclass
+from pathlib import Path
+
+from PySide6.QtCore import QByteArray, QModelIndex, QSettings, QSize, Qt, QUrl, Slot
+from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QGuiApplication, QKeySequence
+from PySide6.QtWidgets import QDockWidget, QLabel, QMainWindow, QSplitter, QVBoxLayout, QWidget
+
+from shotsearch.core import (
+    EmptyQueryError,
+    IndexReport,
+    ModelState,
+    ModelStatus,
+    SearchMode,
+    SearchQuery,
+    SearchResult,
+    ShotSearch,
+    ShotsearchError,
+    Stats,
+)
+from shotsearch.gui.categories_dialog import CategoriesDialog, CategoriesOutcome
+from shotsearch.gui.detail_pane import DetailPane
+from shotsearch.gui.index_panel import IndexPanel
+from shotsearch.gui.results import ResultsModel, ResultsView
+from shotsearch.gui.search_bar import SearchBar
+from shotsearch.gui.thumbnails import ThumbnailLoader
+from shotsearch.gui.workers import ModelStatusBridge, Task, TaskRunner
+
+THUMBNAIL_SIZE = QSize(176, 176)  # logical pixels
+
+
+@dataclass
+class Overview:
+    """What the status bar and the category filter show; gathered on a worker thread."""
+    stats: Stats
+    categories: list[str]
+    stale: bool          # categories.json changed since the images were labelled
+    problem: str = ""    # e.g. an unreadable categories.json
+
+
+def load_overview(core: ShotSearch) -> Overview:
+    stats, categories = core.stats(), core.indexed_categories()
+    try:
+        return Overview(stats, categories, core.categories_stale())
+    except ShotsearchError as e:
+        return Overview(stats, categories, False, str(e))
+
+
+def model_status_text(status: ModelStatus) -> str:
+    if status.state is ModelState.NOT_LOADED:
+        return "Model: not loaded"
+    if status.state is ModelState.LOADING:
+        return f"Model: {'downloading' if status.downloading else 'loading'} {status.model}…"
+    if status.state is ModelState.READY:
+        return "Model: ready"
+    return "Model: failed"
+
+
+class MainWindow(QMainWindow):
+    """Owns the widgets, the thread pools and the settings. The `ShotSearch` is the caller's."""
+
+    def __init__(self, core: ShotSearch, settings: QSettings | None = None, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._core = core
+        self._settings = settings if settings is not None else QSettings()
+        self._search_request = 0    # newest search; results of older ones are dropped
+        self._overview_request = 0
+        self._categories_dialog: CategoriesDialog | None = None
+        self.setWindowTitle(f"shotsearch — {core.db_path}")
+        self.resize(1200, 760)
+
+        self.runner = TaskRunner(self)
+        self.thumbnails = ThumbnailLoader(self.runner, THUMBNAIL_SIZE, self)
+        self.results_model = ResultsModel(self.thumbnails, self)
+
+        # -- central area: [search bar over results] | details -------------------
+        self.search_bar = SearchBar(self)
+        self.results_view = ResultsView(self.results_model, self.thumbnails, self)
+        left = QWidget(self)
+        left_layout = QVBoxLayout(left)
+        left_layout.addWidget(self.search_bar)
+        left_layout.addWidget(self.results_view, 1)
+        self.detail_pane = DetailPane(core, self.runner, self)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter.addWidget(left)
+        self.splitter.addWidget(self.detail_pane)
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 2)
+        self.splitter.setChildrenCollapsible(False)
+        self.setCentralWidget(self.splitter)
+
+        # -- indexing, in a dock that Ctrl+I brings up ----------------------------
+        self.index_panel = IndexPanel(core, self.runner, self)
+        self.index_dock = QDockWidget("Index", self)
+        self.index_dock.setObjectName("indexDock")  # saveState() identifies docks by name
+        self.index_dock.setWidget(self.index_panel)
+        self.index_dock.setAllowedAreas(Qt.DockWidgetArea.BottomDockWidgetArea | Qt.DockWidgetArea.TopDockWidgetArea)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.index_dock)
+        self.index_dock.hide()
+
+        # -- status bar: transient messages left, model state and index stats right
+        self.model_label = QLabel(self)
+        self.stats_label = QLabel(self)
+        self.statusBar().addPermanentWidget(self.stats_label)
+        self.statusBar().addPermanentWidget(self.model_label)
+
+        self._create_actions()
+        self._create_menus()
+
+        self.search_bar.search_requested.connect(self.on_search_requested)
+        self.results_view.selectionModel().currentChanged.connect(self.on_current_result_changed)
+        self.results_view.activated.connect(self.on_result_activated)
+        self.results_model.modelReset.connect(self.on_results_reset)
+        self.detail_pane.message.connect(self.on_status_message)
+        self.index_panel.finished.connect(self.on_index_finished)
+
+        self.model_bridge = ModelStatusBridge(core.models, self)
+        self.model_bridge.changed.connect(self.on_model_status_changed)
+        self.on_model_status_changed(self.model_bridge.current())
+
+        self._restore_settings()
+        self.refresh_overview()
+        self.search_bar.focus_query()
+
+    # -- construction --------------------------------------------------------- #
+
+    def _create_actions(self):
+        self.find_action = QAction("&Find", self)
+        self.find_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Find))  # Ctrl+F
+        self.find_action.triggered.connect(self.on_find_triggered)
+
+        self.index_action = QAction("&Index a folder…", self)
+        self.index_action.setShortcut(QKeySequence("Ctrl+I"))
+        self.index_action.triggered.connect(self.on_index_triggered)
+
+        self.categories_action = QAction("Edit &categories…", self)
+        self.categories_action.triggered.connect(self.on_categories_triggered)
+
+        self.quit_action = QAction("&Quit", self)
+        self.quit_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Quit))
+        self.quit_action.triggered.connect(self.on_quit_triggered)
+
+        # Ctrl+C copies the path only while the results have the focus, so it still
+        # copies selected text in the OCR text box and the search field.
+        self.copy_path_action = QAction("&Copy path", self.results_view)
+        self.copy_path_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Copy))
+        self.copy_path_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.copy_path_action.triggered.connect(self.on_copy_path_triggered)
+
+        self.open_folder_action = QAction("Open in file &manager", self.results_view)
+        self.open_folder_action.triggered.connect(self.on_open_folder_triggered)
+
+        # also the grid's context menu (ActionsContextMenu)
+        self.results_view.addAction(self.copy_path_action)
+        self.results_view.addAction(self.open_folder_action)
+        self.addAction(self.find_action)
+        self.addAction(self.index_action)
+
+    def _create_menus(self):
+        file_menu = self.menuBar().addMenu("&File")
+        file_menu.addAction(self.index_action)
+        file_menu.addAction(self.categories_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.quit_action)
+        edit_menu = self.menuBar().addMenu("&Edit")
+        edit_menu.addAction(self.find_action)
+        edit_menu.addAction(self.copy_path_action)
+        edit_menu.addAction(self.open_folder_action)
+        view_menu = self.menuBar().addMenu("&View")
+        view_menu.addAction(self.index_dock.toggleViewAction())
+
+    # -- settings ------------------------------------------------------------- #
+
+    def _restore_settings(self):
+        s = self._settings
+        for key, restore in (("window/geometry", self.restoreGeometry), ("window/state", self.restoreState),
+                             ("window/splitter", self.splitter.restoreState),
+                             ("window/detailSplitter", self.detail_pane.splitter.restoreState)):
+            value = s.value(key)
+            if isinstance(value, QByteArray) and not value.isEmpty():
+                restore(value)
+        folders = s.value("index/folders", [])
+        if isinstance(folders, str):  # QSettings returns a one-element list as a plain string
+            folders = [folders]
+        self.index_panel.set_recent_folders([f for f in folders or [] if isinstance(f, str) and f])
+        try:
+            self.search_bar.set_mode(SearchMode(s.value("search/mode", SearchMode.HYBRID.value)))
+            self.search_bar.limit_spin.setValue(int(s.value("search/limit", self.search_bar.limit_spin.value())))
+        except (TypeError, ValueError):
+            pass  # a settings file from somewhere else: keep the defaults
+
+    def _save_settings(self):
+        s = self._settings
+        s.setValue("window/geometry", self.saveGeometry())
+        s.setValue("window/state", self.saveState())
+        s.setValue("window/splitter", self.splitter.saveState())
+        s.setValue("window/detailSplitter", self.detail_pane.splitter.saveState())
+        s.setValue("index/folders", self.index_panel.recent_folders())
+        s.setValue("search/mode", self.search_bar.mode().value)
+        s.setValue("search/limit", self.search_bar.limit_spin.value())
+        s.sync()
+
+    # -- background requests -------------------------------------------------- #
+
+    def refresh_overview(self):
+        """Reload the index stats and the category list (start-up, after indexing or recategorizing)."""
+        self._overview_request += 1
+        task = Task(self._overview_request, functools.partial(load_overview, self._core))
+        task.signals.finished.connect(self.on_overview_loaded)
+        task.signals.failed.connect(self.on_overview_failed)
+        self.runner.submit(task, self.runner.read_pool)
+
+    def search(self, query: SearchQuery):
+        self._search_request += 1
+        self.statusBar().showMessage("Searching…")
+        task = Task(self._search_request, functools.partial(self._core.search, query))
+        task.signals.finished.connect(self.on_search_finished)
+        task.signals.failed.connect(self.on_search_failed)
+        self.runner.submit(task, self.runner.read_pool)
+
+    # -- slots: search and results --------------------------------------------- #
+
+    @Slot(object)
+    def on_search_requested(self, query: SearchQuery):
+        self.search(query)
+
+    @Slot(int, object)
+    def on_search_finished(self, request: int, results: list[SearchResult]):
+        if request != self._search_request:
+            return  # a newer search was started while this one ran
+        self.results_model.set_results(results)
+        self.statusBar().showMessage(f"{len(results)} result(s)" if results else "No matches")
+
+    @Slot(int, object)
+    def on_search_failed(self, request: int, error: Exception):
+        if request != self._search_request:
+            return
+        if isinstance(error, EmptyQueryError):
+            self.statusBar().showMessage("Type a query or choose a category")
+        elif isinstance(error, ShotsearchError):
+            self.statusBar().showMessage(str(error))
+        else:
+            self.statusBar().showMessage(f"Search failed: {type(error).__name__}: {error}")
+
+    @Slot()
+    def on_results_reset(self):
+        self.detail_pane.show_result(None)
+
+    @Slot(QModelIndex, QModelIndex)
+    def on_current_result_changed(self, current: QModelIndex, _previous: QModelIndex):
+        self.detail_pane.show_result(self.results_model.result_at(current))
+
+    @Slot(QModelIndex)
+    def on_result_activated(self, index: QModelIndex):
+        result = self.results_model.result_at(index)  # double click or Enter: open the image itself
+        if result and not QDesktopServices.openUrl(QUrl.fromLocalFile(result.path)):
+            self.statusBar().showMessage(f"Could not open {result.path}")
+
+    @Slot()
+    def on_copy_path_triggered(self):
+        result = self.results_view.current_result()
+        if result:
+            QGuiApplication.clipboard().setText(result.path)
+            self.statusBar().showMessage("Copied path", 3000)
+
+    @Slot()
+    def on_open_folder_triggered(self):
+        result = self.results_view.current_result()
+        if result:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(result.path).parent)))
+
+    # -- slots: actions --------------------------------------------------------- #
+
+    @Slot()
+    def on_find_triggered(self):
+        self.search_bar.focus_query()
+
+    @Slot()
+    def on_index_triggered(self):
+        self.index_dock.show()
+        self.index_dock.raise_()
+        self.index_panel.focus_folder()
+
+    @Slot()
+    def on_categories_triggered(self):
+        if self._categories_dialog is None:
+            self._categories_dialog = CategoriesDialog(self._core, self.runner, self)
+            self._categories_dialog.applied.connect(self.on_categories_applied)
+        self._categories_dialog.reload()
+        self._categories_dialog.exec()
+
+    @Slot()
+    def on_quit_triggered(self):
+        self.close()
+
+    # -- slots: things that change the index ------------------------------------ #
+
+    @Slot(object)
+    def on_index_finished(self, report: IndexReport):
+        if report.dry_run:
+            return
+        self.thumbnails.invalidate()  # files may have changed under the same path
+        self.results_view.viewport().update()
+        self.refresh_overview()
+        if self.search_bar.has_query():
+            self.search_bar.request_search()  # show the results as the index now has them
+
+    @Slot(object)
+    def on_categories_applied(self, _outcome: CategoriesOutcome):
+        self.refresh_overview()
+        if self.search_bar.has_query():
+            self.search_bar.request_search()
+
+    @Slot(int, object)
+    def on_overview_loaded(self, request: int, overview: Overview):
+        if request != self._overview_request:
+            return
+        st = overview.stats
+        text = f"{st.total} images · {st.with_text} with text"
+        if st.errors:
+            text += f" · {st.errors} failed"
+        if overview.stale:
+            text += " · categories changed: recategorize"
+        if overview.problem:
+            text += " · categories.json is not usable"
+        self.stats_label.setText(text)
+        self.stats_label.setToolTip(overview.problem or f"{st.db_path}\nmodel: {st.model or '-'}")
+        self.search_bar.set_categories(overview.categories)
+
+    @Slot(int, object)
+    def on_overview_failed(self, request: int, error: Exception):
+        if request == self._overview_request:
+            self.stats_label.setText("index unreadable")
+            self.stats_label.setToolTip(str(error))
+
+    @Slot(object)
+    def on_model_status_changed(self, status: ModelStatus):
+        self.model_label.setText(model_status_text(status))
+        self.model_label.setToolTip(status.message or (status.model or ""))
+
+    @Slot(str)
+    def on_status_message(self, text: str):
+        self.statusBar().showMessage(text, 3000)
+
+    # -- shutdown --------------------------------------------------------------- #
+
+    def closeEvent(self, event: QCloseEvent):
+        """Save the layout, stop the workers and wait for them, so that no thread is still
+        inside the core (or about to emit into deleted widgets) when the window goes away."""
+        self._save_settings()
+        self._search_request += 1      # whatever still arrives is stale
+        self._overview_request += 1
+        self.index_panel.cancel()
+        if self._categories_dialog is not None:
+            self._categories_dialog.cancel()
+        self.hide()  # the wait below can take a moment (an OCR batch, a model load): don't look hung
+        self.runner.shutdown()
+        self.model_bridge.stop()
+        event.accept()
+        super().closeEvent(event)

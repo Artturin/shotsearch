@@ -1,0 +1,542 @@
+"""The Qt frontend under QT_QPA_PLATFORM=offscreen (set in conftest), with stub models."""
+import json
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from conftest import Stubs, make_image
+
+pytest.importorskip("PySide6")
+pytest.importorskip("pytestqt")
+
+from PySide6.QtCore import QLoggingCategory, QSettings, QSize, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QKeySequence, QPixmap
+from PySide6.QtWidgets import QListView
+
+from shotsearch.core import IndexOptions, ModelState, SearchMode, SearchQuery, ShotSearch, Stage
+from shotsearch.gui import MainWindow
+from shotsearch.gui.app import configure_platform, quiet_known_qt_noise
+from shotsearch.gui.categories_dialog import CategoriesDialog
+from shotsearch.gui.images import decode_thumbnail
+from shotsearch.gui.thumbnails import LruCache
+
+WAIT = 5000  # ms; generous, the stubs answer in milliseconds
+
+
+@pytest.fixture
+def settings(tmp_path):
+    return QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+
+
+@pytest.fixture
+def window(qtbot, app, settings):
+    """A shown main window on an empty index."""
+    window = MainWindow(app, settings)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+    return window
+
+
+@pytest.fixture
+def indexed_window(qtbot, app, pics, settings):
+    """A shown main window on an index that already holds the five test pictures."""
+    # indexed by "an earlier run" with its own models, so this window starts with none loaded
+    earlier = ShotSearch(app.db_path, models=Stubs().manager(), categories_path=app.categories_path)
+    earlier.index(IndexOptions(paths=[pics]))
+    earlier.close()
+    window = MainWindow(app, settings)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitExposed(window)
+    qtbot.waitUntil(lambda: window.search_bar.category_combo.count() == 4, timeout=WAIT)  # overview loaded
+    return window
+
+
+def open_index_panel(window):
+    window.index_action.trigger()  # Ctrl+I: the panel lives in a dock that starts hidden
+    assert window.index_dock.isVisible()
+    return window.index_panel
+
+
+def names(window):
+    return [Path(r.path).name for r in window.results_model.results()]
+
+
+def search(qtbot, window, text, mode=SearchMode.HYBRID, expect=None):
+    """Type a query and press Enter; wait for the results of this search."""
+    window.search_bar.set_mode(mode)
+    window.search_bar.query_edit.setText(text)
+    with qtbot.waitSignal(window.results_model.modelReset, timeout=WAIT):
+        qtbot.keyClick(window.search_bar.query_edit, Qt.Key.Key_Return)
+    if expect is not None:
+        assert window.results_model.rowCount() == expect
+
+
+# --------------------------------------------------------------------------- #
+# search and results
+# --------------------------------------------------------------------------- #
+
+def test_enter_in_the_search_field_populates_the_model(qtbot, indexed_window):
+    w = indexed_window
+    search(qtbot, w, "red", SearchMode.SEMANTIC)
+    assert w.results_model.rowCount() == 5 and set(names(w)[:3]) == {"red1.png", "red2.png", "red3.png"}
+    assert w.statusBar().currentMessage() == "5 result(s)"
+    index = w.results_model.index(0)
+    assert index.data(Qt.ItemDataRole.DisplayRole) == names(w)[0]
+    assert index.data(w.results_model.ResultRole).category == "reddish"
+
+    search(qtbot, w, "green picture", SearchMode.TEXT, expect=1)
+    assert names(w) == ["green.png"]
+
+
+def test_search_button_mode_category_and_limit(qtbot, indexed_window):
+    w = indexed_window
+    w.search_bar.query_edit.setText("red")
+    w.search_bar.set_mode(SearchMode.SEMANTIC)
+    w.search_bar.limit_spin.setValue(2)
+    with qtbot.waitSignal(w.results_model.modelReset, timeout=WAIT):
+        qtbot.mouseClick(w.search_bar.search_button, Qt.MouseButton.LeftButton)
+    assert w.results_model.rowCount() == 2
+
+    combo = w.search_bar.category_combo
+    assert [combo.itemText(i) for i in range(combo.count())] == ["All categories", "bluish", "greenish", "reddish"]
+    combo.setCurrentIndex(combo.findData("bluish"))
+    with qtbot.waitSignal(w.results_model.modelReset, timeout=WAIT):
+        combo.activated.emit(combo.currentIndex())  # as when the user picks it: searches at once
+    assert names(w) == ["blue.png"]
+    assert w.search_bar.query() == SearchQuery("red", SearchMode.SEMANTIC, "bluish", 2)
+
+
+def test_empty_query_and_no_matches_are_explained_in_the_status_bar(qtbot, indexed_window):
+    w = indexed_window
+    qtbot.keyClick(w.search_bar.query_edit, Qt.Key.Key_Return)
+    qtbot.waitUntil(lambda: w.statusBar().currentMessage() == "Type a query or choose a category", timeout=WAIT)
+    search(qtbot, w, "nomatchhere", SearchMode.TEXT, expect=0)
+    assert w.statusBar().currentMessage() == "No matches"
+
+
+def test_stale_search_results_are_ignored(qtbot, indexed_window, app):
+    w = indexed_window
+    search(qtbot, w, "green picture", SearchMode.TEXT, expect=1)
+    older = w._search_request - 1
+    w.on_search_finished(older, app.search(SearchQuery("red", SearchMode.SEMANTIC)))
+    w.on_search_failed(older, RuntimeError("late failure"))
+    assert names(w) == ["green.png"] and w.statusBar().currentMessage() == "1 result(s)"
+
+
+def test_a_slow_search_does_not_overwrite_a_newer_one(qtbot, indexed_window, stubs, monkeypatch):
+    w = indexed_window
+    search(qtbot, w, "red", SearchMode.SEMANTIC)  # loads the stub model
+    gate, entered = threading.Event(), threading.Event()
+    original = stubs.embedder.texts
+
+    def slow_texts(texts):
+        entered.set()
+        gate.wait(5)
+        return original(texts)
+
+    monkeypatch.setattr(stubs.embedder, "texts", slow_texts)
+    w.search_bar.query_edit.setText("blue")
+    qtbot.keyClick(w.search_bar.query_edit, Qt.Key.Key_Return)  # hangs in the embedder
+    qtbot.waitUntil(entered.is_set, timeout=WAIT)
+    search(qtbot, w, "green picture", SearchMode.TEXT, expect=1)  # answered meanwhile: the UI is not blocked
+    gate.set()
+    qtbot.waitUntil(lambda: w.runner.active_count == 0, timeout=WAIT)
+    qtbot.wait(50)
+    assert names(w) == ["green.png"]
+
+
+def test_selecting_a_result_fills_the_detail_pane(qtbot, indexed_window, pics):
+    w = indexed_window
+    pane = w.detail_pane
+    assert not pane.copy_path_button.isEnabled() and pane.preview.pixmap().isNull()
+    search(qtbot, w, "green picture", SearchMode.TEXT, expect=1)
+    w.results_view.setCurrentIndex(w.results_model.index(0))
+    qtbot.waitUntil(lambda: pane.text_edit.toPlainText() == "green picture", timeout=WAIT)
+    assert pane.path_label.text() == str(pics / "green.png")
+    assert pane.category_label.text() == "Category: greenish 1.00"
+    assert "8×8" in pane.info_label.text() and "OCR confidence 0.90" in pane.info_label.text()
+    assert pane.text_edit.isReadOnly()
+    assert pane.text_edit.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse
+    assert not pane.preview.pixmap().isNull() and pane.preview.pixmap().size() == QSize(8, 8)
+    assert pane.preview.pixmap().toImage().pixelColor(0, 0).green() == 255
+
+    search(qtbot, w, "nomatchhere", SearchMode.TEXT, expect=0)  # new results: the pane is cleared
+    assert pane.text_edit.toPlainText() == "" and pane.path_label.text() == "" and pane.preview.pixmap().isNull()
+
+
+def test_detail_buttons_copy_and_open_the_folder(qtbot, indexed_window, pics, monkeypatch):
+    w = indexed_window
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url) or True)
+    search(qtbot, w, "green picture", SearchMode.TEXT, expect=1)
+    w.results_view.setCurrentIndex(w.results_model.index(0))
+    qtbot.waitUntil(lambda: w.detail_pane.text_edit.toPlainText() == "green picture", timeout=WAIT)
+    clipboard = QGuiApplication.clipboard()
+
+    qtbot.mouseClick(w.detail_pane.copy_path_button, Qt.MouseButton.LeftButton)
+    assert clipboard.text() == str(pics / "green.png")
+    qtbot.mouseClick(w.detail_pane.copy_text_button, Qt.MouseButton.LeftButton)
+    assert clipboard.text() == "green picture"
+    qtbot.mouseClick(w.detail_pane.open_folder_button, Qt.MouseButton.LeftButton)
+    assert opened == [QUrl.fromLocalFile(str(pics))]  # the folder, not the file
+
+
+def test_shortcuts(qtbot, indexed_window, pics):
+    w = indexed_window
+    assert w.find_action.shortcut() == QKeySequence("Ctrl+F")
+    assert w.index_action.shortcut() == QKeySequence("Ctrl+I")
+    assert w.copy_path_action.shortcut() == QKeySequence("Ctrl+C")
+    # Ctrl+C is scoped to the results, so it still copies selected text elsewhere
+    assert w.copy_path_action.shortcutContext() == Qt.ShortcutContext.WidgetWithChildrenShortcut
+    assert w.copy_path_action in w.results_view.actions()
+
+    search(qtbot, w, "green picture", SearchMode.TEXT, expect=1)
+    w.results_view.setCurrentIndex(w.results_model.index(0))
+    w.results_view.setFocus()
+    QGuiApplication.clipboard().clear()
+    w.copy_path_action.trigger()
+    assert QGuiApplication.clipboard().text() == str(pics / "green.png")
+
+    w.find_action.trigger()
+    assert w.search_bar.query_edit.hasFocus() and w.search_bar.query_edit.selectedText() == "green picture"
+    assert w.index_dock.isHidden()
+    w.index_action.trigger()
+    assert w.index_dock.isVisible()
+
+
+# --------------------------------------------------------------------------- #
+# the grid and its thumbnails
+# --------------------------------------------------------------------------- #
+
+def test_grid_is_model_view_and_loads_thumbnails_only_when_painted(qtbot, indexed_window, pics):
+    w = indexed_window
+    view = w.results_view
+    assert isinstance(view, QListView) and view.viewMode() == QListView.ViewMode.IconMode
+    assert view.model() is w.results_model and view.findChildren(type(w.detail_pane)) == []
+    search(qtbot, w, "red", SearchMode.SEMANTIC, expect=5)
+    for path in pics.rglob("*.png"):  # painting the grid asks for the visible rows' thumbnails
+        qtbot.waitUntil(lambda p=str(path): (view.viewport().update(), w.thumbnails.is_cached(p))[1], timeout=WAIT)
+    pixmap = w.results_model.index(0).data(Qt.ItemDataRole.DecorationRole)
+    assert isinstance(pixmap, QPixmap) and not pixmap.isNull()
+    assert pixmap.devicePixelRatio() == w.thumbnails.device_pixel_ratio
+
+
+def test_rows_that_are_not_visible_are_not_decoded(qtbot, app, settings, tmp_path):
+    many = tmp_path / "many"
+    for i in range(300):
+        make_image(many / f"{i:03}.png", "red", (4 + i % 20, 4 + i // 20))
+    app.index(IndexOptions(paths=[many]))
+    app.db.close()
+    w = MainWindow(app, settings)
+    qtbot.addWidget(w)
+    w.resize(900, 600)
+    w.show()
+    qtbot.waitExposed(w)
+    w.search_bar.limit_spin.setValue(300)
+    search(qtbot, w, "red", SearchMode.SEMANTIC, expect=300)
+    qtbot.waitUntil(lambda: (w.results_view.viewport().update(), len(w.thumbnails) > 0)[1], timeout=WAIT)
+    qtbot.waitUntil(lambda: w.runner.active_count == 0, timeout=WAIT)
+    assert 0 < len(w.thumbnails) < 100  # a screenful, not all 300
+
+
+def test_thumbnails_follow_the_device_pixel_ratio(qtbot, window, tmp_path):
+    big = make_image(tmp_path / "big.png", "blue", (800, 400))
+    loader = window.thumbnails
+    box = loader.size
+    for dpr in (1.0, 1.5, 2.0):  # 1.5: Wayland fractional scaling
+        loader.set_device_pixel_ratio(dpr)
+        assert loader.pixmap(str(big)) is None  # queued
+        qtbot.waitUntil(lambda: loader.is_cached(str(big)), timeout=WAIT)
+        pixmap = loader.pixmap(str(big))
+        assert pixmap.devicePixelRatio() == dpr
+        assert pixmap.width() == round(box.width() * dpr)             # device pixels: sharp at this scale
+        assert pixmap.deviceIndependentSize().width() == pytest.approx(box.width(), abs=1)  # same logical size
+
+
+def test_thumbnail_generation_drops_stale_results(qtbot, window, tmp_path):
+    loader = window.thumbnails
+    path, image = decode_thumbnail(str(make_image(tmp_path / "x.png", "red", (50, 50))), 100, 100, 1.0)
+    assert isinstance(image, QImage) and image.size() == QSize(50, 50)  # never enlarged
+    stale = loader.generation
+    loader.invalidate()
+    loader.on_decoded(stale, (path, image))
+    assert not loader.is_cached(path)
+    loader.on_decoded(loader.generation, (path, image))
+    assert loader.is_cached(path)
+
+    missing = str(tmp_path / "gone.png")
+    assert loader.pixmap(missing) is None
+    qtbot.waitUntil(lambda: loader.is_cached(missing), timeout=WAIT)
+    assert loader.pixmap(missing).isNull()  # remembered as unreadable, not retried on every paint
+
+
+def test_lru_cache_evicts_least_recently_used():
+    cache = LruCache(max_cost=30)
+    for key in "abc":
+        cache.put(key, key.upper(), 10)
+    assert cache.get("a") == "A"  # now the most recently used
+    cache.put("d", "D", 10)
+    assert "b" not in cache and all(k in cache for k in "acd") and cache.cost == 30
+    cache.put("a", "A2", 25)  # replacing an entry accounts for its new cost
+    assert cache.get("a") == "A2" and len(cache) == 1 and cache.cost == 25
+    cache.put("huge", "H", 1000)  # larger than the budget: kept alone rather than thrashing
+    assert len(cache) == 1 and cache.get("huge") == "H"
+
+
+# --------------------------------------------------------------------------- #
+# indexing
+# --------------------------------------------------------------------------- #
+
+def test_dry_run_index_reports_progress_and_writes_nothing(qtbot, window, app, tmp_path):
+    folder = tmp_path / "shots"
+    for i in range(120):  # the scan reports every 50 files
+        make_image(folder / f"{i:03}.png", "red", (4 + i % 12, 4 + i // 12))
+    panel = open_index_panel(window)
+    events = []
+    panel.progress_reported.connect(events.append)
+    panel.set_folder(str(folder))
+    panel.dry_run_check.setChecked(True)
+    with qtbot.waitSignal(panel.finished, timeout=WAIT) as done:
+        qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+        assert panel.is_running() and not panel.start_button.isEnabled() and panel.cancel_button.isEnabled()
+        assert panel.progress_bar.maximum() == 0  # busy
+    report = done.args[0]
+    assert report.dry_run and len(report.plan.analyse) == 120
+    assert [(e.stage, e.current) for e in events] == [(Stage.SCAN, 50), (Stage.SCAN, 100)]
+    assert panel.progress_bar.maximum() > 0 and panel.progress_bar.value() == panel.progress_bar.maximum()
+    summary = panel.summary_edit.toPlainText()
+    assert summary.startswith("Dry run") and "   120 to analyse (new or changed)" in summary
+    assert not panel.is_running() and panel.start_button.isEnabled() and not panel.cancel_button.isEnabled()
+    assert not app.db_path.exists()  # nothing written, not even an empty index
+    assert panel.recent_folders() == []  # a dry run is not remembered as an indexed folder
+
+
+def test_index_run_updates_progress_stats_and_categories(qtbot, window, app, pics):
+    panel = open_index_panel(window)
+    events = []
+    panel.progress_reported.connect(events.append)
+    panel.set_folder(str(pics))
+    with qtbot.waitSignal(panel.finished, timeout=WAIT) as done:
+        qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+    assert done.args[0].analysed == 5
+    analyse = [e for e in events if e.stage is Stage.ANALYSE]
+    assert [e.current for e in analyse] == [0, 1, 2, 3, 4, 5]
+    assert (panel.progress_bar.maximum(), panel.progress_bar.value()) == (5, 5)
+    assert panel.summary_edit.toPlainText().startswith("Done. Analysed 5 image(s).")
+    assert panel.recent_folders() == [str(pics)]
+    qtbot.waitUntil(lambda: window.stats_label.text() == "5 images · 5 with text", timeout=WAIT)
+    assert window.search_bar.category_combo.count() == 4
+    assert window.model_label.text() == "Model: ready"
+
+
+def test_cancelling_an_index_run(qtbot, window, app, stubs, tmp_path):
+    folder = tmp_path / "shots"
+    for i in range(12):
+        make_image(folder / f"{i:02}.png", "red", (4 + i, 4))
+    started, release = threading.Event(), threading.Event()
+
+    def slow_ocr(image):
+        started.set()
+        release.wait(5)
+        return "text", 0.9
+
+    stubs.ocr.__class__ = type("SlowOCR", (type(stubs.ocr),), {"__call__": lambda self, image: slow_ocr(image)})
+    panel = open_index_panel(window)
+    panel.set_folder(str(folder))
+    with qtbot.waitSignal(panel.finished, timeout=WAIT) as done:
+        qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(started.is_set, timeout=WAIT)  # analysis is under way
+        qtbot.mouseClick(panel.cancel_button, Qt.MouseButton.LeftButton)
+        assert not panel.cancel_button.isEnabled() and panel.file_label.text() == "Cancelling…"
+        release.set()
+    report = done.args[0]
+    assert report.cancelled and report.analysed == 0
+    assert panel.summary_edit.toPlainText().startswith("Cancelled. 0 of 12 image(s)")
+    assert not panel.is_running() and panel.start_button.isEnabled() and not panel.cancel_button.isEnabled()
+    assert panel.progress_bar.value() < panel.progress_bar.maximum()  # not shown as complete
+    assert app.stats().total == 0
+
+
+def test_index_failure_is_shown_not_raised(qtbot, window, tmp_path):
+    panel = open_index_panel(window)
+    qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+    assert panel.summary_edit.toPlainText() == "Choose a folder first." and not panel.is_running()
+    panel.set_folder(str(tmp_path / "nope"))
+    with qtbot.waitSignal(panel.failed, timeout=WAIT):
+        qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+    assert panel.summary_edit.toPlainText() == f"Indexing failed: no such file or directory: {tmp_path / 'nope'}"
+    assert panel.start_button.isEnabled()
+
+
+# --------------------------------------------------------------------------- #
+# lifecycle
+# --------------------------------------------------------------------------- #
+
+def test_close_cancels_workers_and_drains_the_pools(qtbot, window, app, stubs, tmp_path):
+    folder = tmp_path / "shots"
+    for i in range(40):
+        make_image(folder / f"{i:02}.png", "red", (4 + i, 4))
+    started = threading.Event()
+    calls = []
+
+    def slow_ocr(self, image):
+        calls.append(1)
+        started.set()
+        time.sleep(0.02)
+        return "text", 0.9
+
+    stubs.ocr.__class__ = type("SlowOCR", (type(stubs.ocr),), {"__call__": slow_ocr})
+    panel = open_index_panel(window)
+    panel.set_folder(str(folder))
+    reports = []
+    panel.finished.connect(reports.append)
+    qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(started.is_set, timeout=WAIT)
+    window.search_bar.query_edit.setText("x")
+    window.search_bar.request_search()
+
+    assert window.close()
+    assert all(pool.activeThreadCount() == 0 for pool in window.runner.pools)
+    assert window.runner.active_count == 0
+    assert len(calls) < 40  # the run was cancelled, not waited out
+    done = len(calls)
+    qtbot.wait(100)
+    assert len(calls) == done  # and nothing is still working in the background
+    assert reports == [] or reports[0].cancelled
+    assert not window.runner.submit(object(), window.runner.read_pool)  # refuses work after shutdown
+
+
+def test_settings_are_saved_and_restored(qtbot, app, pics, settings, tmp_path):
+    first = MainWindow(app, settings)
+    qtbot.addWidget(first)
+    first.resize(784, 640)  # within the offscreen platform's 800x800 screen
+    first.show()
+    qtbot.waitExposed(first)
+    first.splitter.setSizes([700, 300])
+    first.search_bar.set_mode(SearchMode.TEXT)
+    first.search_bar.limit_spin.setValue(123)
+    first.index_panel.set_recent_folders([str(pics), str(tmp_path)])
+    first.index_action.trigger()
+    sizes = first.splitter.sizes()
+    first.close()
+
+    assert settings.contains("window/geometry") and settings.contains("window/splitter")
+    second = MainWindow(app, QSettings(settings.fileName(), QSettings.Format.IniFormat))
+    qtbot.addWidget(second)
+    second.show()
+    qtbot.waitExposed(second)
+    assert second.size() == QSize(784, 640)
+    assert second.splitter.sizes() == sizes
+    assert second.search_bar.mode() is SearchMode.TEXT and second.search_bar.limit_spin.value() == 123
+    assert second.index_panel.recent_folders() == [str(pics), str(tmp_path)]
+    assert second.index_panel.folder() == str(pics)
+    assert second.index_dock.isVisible()  # the dock was open when the first window closed
+
+
+def test_status_bar_shows_model_state_and_stats(qtbot, indexed_window, app):
+    w = indexed_window
+    assert w.model_label.text() == "Model: not loaded"
+    assert w.stats_label.text() == "5 images · 5 with text"
+    states = []
+    w.model_bridge.changed.connect(lambda status: states.append(status.state))
+    search(qtbot, w, "red", SearchMode.TEXT)
+    assert w.model_label.text() == "Model: not loaded"  # text search needs no model
+    search(qtbot, w, "red", SearchMode.SEMANTIC)
+    qtbot.waitUntil(lambda: w.model_label.text() == "Model: ready", timeout=WAIT)
+    assert states == [ModelState.LOADING, ModelState.READY]
+    search(qtbot, w, "blue", SearchMode.SEMANTIC)
+    assert states == [ModelState.LOADING, ModelState.READY]  # stays loaded: no second load
+
+
+# --------------------------------------------------------------------------- #
+# categories
+# --------------------------------------------------------------------------- #
+
+def set_rows(dialog, categories):
+    dialog.set_categories(categories)
+
+
+def test_categories_dialog_previews_then_applies(qtbot, indexed_window, app):
+    w = indexed_window
+    dialog = CategoriesDialog(app, w.runner, w)
+    dialog.applied.connect(w.on_categories_applied)
+    original = app.categories_path.read_text()
+    assert dialog.categories() == json.loads(original)
+    renamed = {"warm": "a red picture", "greenish": "a green picture", "bluish": "a blue picture"}
+    set_rows(dialog, renamed)
+
+    qtbot.mouseClick(dialog.preview_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: "would change category" in dialog.preview_edit.toPlainText(), timeout=WAIT)
+    text = dialog.preview_edit.toPlainText()
+    assert text.startswith("Preview: nothing has been written.")
+    assert "  + warm: a red picture" in text and "  - reddish: a red picture" in text
+    assert "3 of 5 image(s) would change category." in text and "  reddish -> warm: 3" in text
+    assert app.categories_path.read_text() == original  # the preview is a dry run
+    assert {c.name for c in app.stats().categories} == {"reddish", "greenish", "bluish"}
+    app.db.close()
+
+    with qtbot.waitSignal(dialog.applied, timeout=WAIT):
+        qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
+        assert not dialog.apply_button.isEnabled()  # busy while it runs
+    assert "3 of 5 image(s) changed category." in dialog.preview_edit.toPlainText()
+    assert dialog.apply_button.isEnabled()
+    assert json.loads(app.categories_path.read_text()) == renamed
+    combo = w.search_bar.category_combo
+    qtbot.waitUntil(lambda: [combo.itemText(i) for i in range(combo.count())] == [
+        "All categories", "bluish", "greenish", "warm"], timeout=WAIT)
+
+
+def test_categories_dialog_rejects_unusable_tables(qtbot, indexed_window, app):
+    dialog = CategoriesDialog(app, indexed_window.runner, indexed_window)
+    original = app.categories_path.read_text()
+    for rows, message in (({"a": ""}, "Row 1 needs both a name and a prompt."),
+                          ({}, "At least one category is needed.")):
+        set_rows(dialog, rows)
+        qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
+        assert dialog.preview_edit.toPlainText() == message
+    set_rows(dialog, {"a": "one"})
+    qtbot.mouseClick(dialog.add_button, Qt.MouseButton.LeftButton)
+    dialog.table.item(1, 0).setText("a")
+    dialog.table.item(1, 1).setText("two")
+    qtbot.mouseClick(dialog.preview_button, Qt.MouseButton.LeftButton)
+    assert dialog.preview_edit.toPlainText() == "The name “a” is used twice."
+    dialog.table.selectRow(1)
+    qtbot.mouseClick(dialog.remove_button, Qt.MouseButton.LeftButton)
+    assert dialog.categories() == {"a": "one"}
+    assert app.categories_path.read_text() == original and indexed_window.runner.active_count == 0
+
+
+# --------------------------------------------------------------------------- #
+# platform
+# --------------------------------------------------------------------------- #
+
+def test_platform_prefers_wayland_with_xcb_fallback():
+    env = {"WAYLAND_DISPLAY": "wayland-1"}
+    configure_platform(env)
+    assert env["QT_QPA_PLATFORM"] == "wayland;xcb"
+    env = {"WAYLAND_DISPLAY": "wayland-1", "QT_QPA_PLATFORM": "xcb"}
+    configure_platform(env)
+    assert env["QT_QPA_PLATFORM"] == "xcb"  # an explicit choice wins
+    env = {"DISPLAY": ":0"}
+    configure_platform(env)
+    assert "QT_QPA_PLATFORM" not in env  # no compositor: Qt's own default
+
+
+def test_the_wheel_ships_the_wayland_and_xcb_platform_plugins():
+    from PySide6.QtCore import QLibraryInfo
+    platforms = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / "platforms"
+    found = {p.name for p in platforms.glob("libq*.so")}
+    if not found:
+        pytest.skip("not a Linux wheel layout")
+    assert any(name.startswith("libqwayland") for name in found), found
+    assert "libqxcb.so" in found
+
+
+def test_only_the_wayland_text_input_warnings_are_filtered():
+    quiet_known_qt_noise()
+    noisy = QLoggingCategory("qt.qpa.wayland.textinput")
+    assert not noisy.isWarningEnabled() and noisy.isCriticalEnabled()
+    assert QLoggingCategory("qt.qpa.wayland").isWarningEnabled()  # the rest of the platform plugin still speaks up
