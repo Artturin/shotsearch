@@ -9,8 +9,10 @@ from test_core import dump, names, opts
 
 from shotsearch import cli
 from shotsearch.core import (
+    DEFAULT_CATEGORIES,
     DEFAULT_MODEL,
     CancelToken,
+    CategoriesError,
     ModelManager,
     ModelMismatchError,
     ModelState,
@@ -493,3 +495,56 @@ def test_cli_redo_ocr(run, pics, stubs):
     # --ocr-params for one run goes on top of config.json
     run("index", "--force", "--ocr-params", '{"Global.max_side_len": 4000}', pics)
     assert stubs.ocr.params == {"Rec.lang_type": "korean", "Global.max_side_len": 4000}
+
+
+# --------------------------------------------------------------------------- #
+# files that cannot be read can be replaced (repaired from a frontend)
+# --------------------------------------------------------------------------- #
+
+def backups(path):
+    return sorted(path.parent.glob(path.name + ".broken-*"))
+
+
+def test_unreadable_config_json_is_replaced_and_kept_as_a_backup(app):
+    app.settings_path.write_text("{broken")
+    with pytest.raises(SettingsError):
+        app.settings()
+    diff = app.write_settings(Settings(device="cpu"), dry_run=True)
+    assert diff.broken and diff.backup is None and diff.has_changes
+    assert app.settings_path.read_text() == "{broken" and backups(app.settings_path) == []  # dry run: nothing
+
+    diff = app.write_settings(Settings(device="cpu"))
+    assert app.settings() == Settings(device="cpu")
+    assert backups(app.settings_path) == [diff.backup] and diff.backup.read_text() == "{broken"
+    assert diff.changed == {"device": ("auto", "cpu")}  # against the defaults, as if the file were not there
+    assert app.write_settings(Settings(device="cpu"), dry_run=True).broken is None
+
+
+def test_unreadable_categories_json_is_replaced_and_kept_as_a_backup(app):
+    app.categories_path.write_text('{"a": ""}')
+    with pytest.raises(CategoriesError):
+        app.categories()
+    new = {"x": "a red picture", "y": "a green picture"}
+    diff = app.write_categories(new, dry_run=True)
+    assert diff.broken and diff.backup is None and backups(app.categories_path) == []
+    diff = app.write_categories(new)
+    assert app.categories() == new and diff.backup.read_text() == '{"a": ""}'
+    assert set(diff.removed) == set(DEFAULT_CATEGORIES)  # diffed against what would be in effect
+
+
+def test_a_profile_writes_its_own_files_when_the_default_ones_cannot_be_read(app, tmp_path):
+    import json
+
+    from shotsearch.core import ShotSearch, create_profile, default_profile, resolve_profile
+    default = default_profile()
+    default.config_dir.mkdir(parents=True, exist_ok=True)
+    default.settings_path.write_text("{broken")
+    default.categories_path.write_text("[]")
+    create_profile("work")
+    work = ShotSearch(db_path=tmp_path / "work.db", models=app.models, profile=resolve_profile("work"))
+    work.write_settings(Settings(device="cpu"))
+    work.write_categories({"x": "a red picture"})
+    assert json.loads(work.settings_path.read_text()) == {"device": "cpu"}  # only what differs from defaults
+    assert work.categories() == {"x": "a red picture"}
+    assert backups(default.settings_path) == [] and backups(default.categories_path) == []  # not theirs to touch
+    work.close()

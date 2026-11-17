@@ -19,6 +19,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from shotsearch.core.config import backup_broken
 from shotsearch.core.errors import SettingsError, SettingsExistError
 
 DEFAULT_DEVICE = "auto"
@@ -60,10 +61,12 @@ class SettingsDiff:
     existed: bool
     changed: dict[str, tuple[object, object]] = field(default_factory=dict)  # key -> (old, new)
     dry_run: bool = False
+    broken: str | None = None      # the file being replaced could not be read: why
+    backup: Path | None = None     # where that file was copied before it was replaced
 
     @property
     def has_changes(self) -> bool:
-        return bool(self.changed or not self.existed)
+        return bool(self.changed or not self.existed or self.broken)
 
 
 def parse_settings(data, path: Path | None = None) -> Settings:
@@ -115,19 +118,39 @@ def load_settings(path: Path, inherit: Path | None = None) -> Settings:
     return parse_settings({**{k: base[k] for k in MODEL_KEYS if k in base}, **own}, path)
 
 
+def _read_or_nothing(path: Path | None) -> tuple[dict, SettingsError | None]:
+    if path is None:
+        return {}, None
+    try:
+        return _read(path), None
+    except SettingsError as e:
+        return {}, e
+
+
 def write_settings(path: Path, settings: Settings, *, dry_run: bool = False, overwrite: bool = True,
                    inherit: Path | None = None) -> SettingsDiff:
-    """Write config.json. Returns what changes against the current settings; a dry run only does that."""
+    """Write config.json. Returns what changes against the current settings; a dry run only does that.
+
+    A config.json that cannot be read is replaced (copied aside first, see `SettingsDiff.backup`),
+    so that it can be repaired from a frontend; the diff is then against what would be in effect
+    without it. An inherited file that cannot be read counts as the built-in defaults.
+    """
     new = parse_settings(settings.to_dict())
     existed = path.exists()
     if existed and not overwrite:
         raise SettingsExistError(path)
-    old = load_settings(path, inherit).to_dict()
+    own, broken = _read_or_nothing(path)
+    base, _ = _read_or_nothing(inherit)
+    inherited = {k: base[k] for k in MODEL_KEYS if k in base}
+    old = parse_settings({**inherited, **own}, path).to_dict()
     diff = SettingsDiff(path=path, existed=existed, dry_run=dry_run,
-                        changed={k: (old[k], v) for k, v in new.to_dict().items() if old[k] != v})
+                        changed={k: (old[k], v) for k, v in new.to_dict().items() if old[k] != v},
+                        broken=broken.reason if broken else None)
     if not dry_run:
-        content = new.to_file(load_settings(inherit) if inherit is not None else None)
+        content = new.to_file(parse_settings(inherited) if inherit is not None else None)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if broken:
+            diff.backup = backup_broken(path)
         path.write_text(json.dumps(content, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return diff
 

@@ -8,9 +8,10 @@ from shotsearch.core import categories as _categories
 from shotsearch.core import indexer, search
 from shotsearch.core import reembed as _reembed
 from shotsearch.core import settings as _settings
-from shotsearch.core.config import DEFAULT_MODEL
+from shotsearch.core.config import DEFAULT_CATEGORIES, DEFAULT_MODEL
 from shotsearch.core.db import Database, has_embeddings, ocr_settings_column, set_meta, stored_model
 from shotsearch.core.errors import (
+    CategoriesError,
     ModelMismatchError,
     NoEmbeddingsError,
     NoFoldersError,
@@ -199,17 +200,28 @@ class ShotSearch:
         """True if images were labelled with a different category list than the current one."""
         return _categories.categories_stale(self.db.reader(), self.categories())
 
+    def _categories_readable(self) -> dict[str, str]:
+        """The categories in effect, passing over files that cannot be read (to diff a write against)."""
+        for path in (self._categories_path, self._categories_fallback):
+            if path is not None and path.exists():
+                try:
+                    return _categories.load_categories(path)
+                except CategoriesError:
+                    continue
+        return dict(DEFAULT_CATEGORIES)
+
     def write_categories(self, categories: dict[str, str], *, dry_run: bool = False) -> CategoriesDiff:
-        """Write this profile's own categories.json (it then no longer follows the default profile's)."""
+        """Write this profile's own categories.json (it then no longer follows the default profile's).
+        One that cannot be read is replaced; it is copied aside first."""
         return _categories.write_categories(self._categories_path, categories, dry_run=dry_run,
-                                            current=self.categories())
+                                            current=self._categories_readable())
 
     def init_categories(self, *, dry_run: bool = False) -> CategoriesDiff:
         """Write the categories in use (the built-in list, or what a named profile inherits)
         as this profile's own file to edit. Raises CategoriesExistError."""
-        current = self.categories() if not self._categories_path.exists() else None
-        return _categories.write_categories(self._categories_path, current or self.categories(),
-                                            dry_run=dry_run, overwrite=False, current=current)
+        current = self._categories_readable()
+        return _categories.write_categories(self._categories_path, current, dry_run=dry_run, overwrite=False,
+                                            current=current)
 
     def recategorize(self, *, dry_run: bool = False, categories: dict[str, str] | None = None,
                      progress: ProgressCallback | None = None,

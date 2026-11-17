@@ -294,7 +294,9 @@ class CategoriesDiff:
     removed: dict[str, str] = field(default_factory=dict)
     changed: dict[str, tuple[str, str]] = field(default_factory=dict)  # name -> (old prompt, new prompt)
     dry_run: bool = False
+    broken: str | None = None      # the file being replaced could not be read: why
+    backup: Path | None = None     # where that file was copied before it was replaced
 
     @property
     def has_changes(self) -> bool:
-        return bool(self.added or self.removed or self.changed or not self.existed)
+        return bool(self.added or self.removed or self.changed or not self.existed or self.broken)

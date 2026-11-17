@@ -65,3 +65,17 @@ def config_file() -> Path:
 
 def default_jobs() -> int:
     return max(1, min(8, (os.cpu_count() or 2) // 2))
+
+
+def backup_broken(path: Path) -> Path:
+    """Copy a file that cannot be read aside before it is replaced: `<name>.broken-<time>`."""
+    import shutil
+    import time
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target = path.with_name(f"{path.name}.broken-{stamp}")
+    n = 1
+    while target.exists():
+        n += 1
+        target = path.with_name(f"{path.name}.broken-{stamp}-{n}")
+    shutil.copy2(path, target)
+    return target

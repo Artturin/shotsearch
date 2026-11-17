@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from shotsearch.core.config import CATEGORY_SCORING, DEFAULT_CATEGORIES
+from shotsearch.core.config import CATEGORY_SCORING, DEFAULT_CATEGORIES, backup_broken
 from shotsearch.core.db import get_meta
 from shotsearch.core.errors import CategoriesError, CategoriesExistError
 from shotsearch.core.types import CategoriesDiff
@@ -43,16 +43,25 @@ def write_categories(path: Path, categories: dict[str, str], *, dry_run: bool = 
                      overwrite: bool = True, current: dict[str, str] | None = None) -> CategoriesDiff:
     """Write categories.json. Returns what changes against the current list; a dry run only does that.
 
-    `current` is the list in effect when it does not come from `path` (a profile using the default one's).
+    `current` is the list in effect when it does not come from `path` (a profile using the default
+    one's, or `path` cannot be read). A file that cannot be read is replaced, copied aside first
+    (see `CategoriesDiff.backup`), so that it can be repaired from a frontend.
     """
     validate_categories(categories)
     existed = path.exists()
     if existed and not overwrite:
         raise CategoriesExistError(path)
-    diff = diff_categories(load_categories(path) if current is None else current, categories, path, existed,
-                           dry_run)
+    broken = None
+    try:
+        own = load_categories(path)
+    except CategoriesError as e:
+        own, broken = dict(DEFAULT_CATEGORIES), e.reason
+    diff = diff_categories(own if current is None else current, categories, path, existed, dry_run)
+    diff.broken = broken
     if not dry_run:
         path.parent.mkdir(parents=True, exist_ok=True)
+        if broken:
+            diff.backup = backup_broken(path)
         path.write_text(json.dumps(categories, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return diff
 

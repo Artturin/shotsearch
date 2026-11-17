@@ -814,3 +814,20 @@ def test_every_static_in_the_tui_shows_plain_text():
             if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "notify" and not plain:
                 missing.append(f"{module.__name__}:{node.lineno} notify")  # notifications show paths and errors
     assert missing == []
+
+
+def test_an_unreadable_categories_file_can_be_repaired(indexed):
+    from textual.widgets import TextArea
+
+    async def scenario():
+        indexed.categories_path.write_text("{oops")
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            screen = await open_screen(pilot, "c", "CategoriesScreen")
+            assert "Showing the built-in categories instead." in static_text(screen, "#outcome")
+            screen.query_one("#categories", TextArea).load_text("reddish: a red picture\nother: a blue picture")
+            await pilot.press("ctrl+s")
+            await until(pilot, lambda: "changed category" in static_text(screen, "#outcome"))
+            assert "could not be read" in static_text(screen, "#outcome") and "kept as" in static_text(screen, "#outcome")
+            assert indexed.categories() == {"reddish": "a red picture", "other": "a blue picture"}
+    drive(scenario)

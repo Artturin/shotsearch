@@ -109,10 +109,20 @@ def summarize_index(report: IndexReport, keep_missing: bool) -> str:
     return "\n".join([head, *lines])
 
 
+def _broken_file(diff) -> list[str]:
+    """What happens to a file that cannot be read when it is replaced."""
+    if not diff.broken:
+        return []
+    if diff.dry_run:
+        return [f"{diff.path} cannot be read ({diff.broken}); it would be replaced, and kept as a backup."]
+    return [f"{diff.path} could not be read ({diff.broken}); the old file was kept as {diff.backup}."]
+
+
 def describe_categories(outcome: CategoriesOutcome) -> str:
     diff, plan = outcome.diff, outcome.plan
     would = "would be " if diff.dry_run else ""
     lines = ["Preview: nothing has been written." if diff.dry_run else f"Wrote {diff.path}."]
+    lines += _broken_file(diff)
     if not diff.existed:
         lines.append(f"{diff.path} {would}created.")
     for name, prompt in diff.added.items():
@@ -170,6 +180,7 @@ def describe_settings(outcome: SettingsOutcome) -> str:
     diff, reembed, pending = outcome.diff, outcome.reembed, outcome.pending
     dry = diff.dry_run
     lines = ["Preview: nothing has been written." if dry else f"Wrote {diff.path}."]
+    lines += _broken_file(diff)
     for key, (old, new) in diff.changed.items():
         lines.append(f"  {key}: {_show(old)}  ->  {_show(new)}")
     if not diff.changed:

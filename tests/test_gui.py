@@ -503,6 +503,26 @@ def test_categories_dialog_previews_then_applies(qtbot, indexed_window, app):
         "All categories", "bluish", "greenish", "warm"], timeout=WAIT)
 
 
+def test_dialogs_can_repair_files_that_cannot_be_read(qtbot, indexed_window, app):
+    """The dialogs show the defaults when the file is broken; applying must then work."""
+    app.categories_path.write_text("{oops")
+    dialog = CategoriesDialog(app, indexed_window.runner, indexed_window)
+    assert "Showing the built-in categories instead." in dialog.preview_edit.toPlainText()
+    dialog.set_categories({"warm": "a red picture", "cold": "a blue picture"})
+    with qtbot.waitSignal(dialog.applied, timeout=WAIT):
+        qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
+    assert app.categories() == {"warm": "a red picture", "cold": "a blue picture"}
+    assert "the old file was kept as" in dialog.preview_edit.toPlainText()
+
+    app.settings_path.write_text("[not settings]")
+    settings = settings_dialog(indexed_window, app)
+    assert "Showing the defaults instead." in settings.preview_edit.toPlainText()
+    settings.device_combo.setCurrentText("cpu")
+    with qtbot.waitSignal(settings.applied, timeout=WAIT):
+        qtbot.mouseClick(settings.apply_button, Qt.MouseButton.LeftButton)
+    assert app.settings().device == "cpu" and "the old file was kept as" in settings.preview_edit.toPlainText()
+
+
 def test_categories_dialog_rejects_unusable_tables(qtbot, indexed_window, app):
     dialog = CategoriesDialog(app, indexed_window.runner, indexed_window)
     original = app.categories_path.read_text()
