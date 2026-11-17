@@ -37,8 +37,8 @@ from shotsearch.core.db import connect, set_meta
 from shotsearch.core.models import classify
 
 
-def opts(*paths, **kw):
-    return IndexOptions(paths=list(paths), **{"jobs": 2, **kw})
+def opts(*paths, jobs=2, **kw):
+    return IndexOptions(paths=list(paths), jobs=jobs, **kw)
 
 
 def dump(db_path):
@@ -223,7 +223,8 @@ def test_symlinked_files_can_be_looked_up(app, pics, tmp_path, monkeypatch):
     app.index(opts(pics))
     link = str(pics / "link.png")
     assert link in [r.path for r in app.search(SearchQuery("blue", SearchMode.SEMANTIC, limit=10))]
-    assert app.get_image(link).path == link and lookup(app, link).width == 50  # what the GUI and TUI use
+    record = lookup(app, link)  # what the GUI and TUI use
+    assert app.get_image(link).path == link and record is not None and record.width == 50
     monkeypatch.chdir(pics)
     assert app.get_image("link.png").path == link  # relative, as typed on the command line
     assert app.get_image(pics / "green.png").path == str(pics / "green.png")
@@ -681,7 +682,12 @@ def test_failed_load_is_reported_and_can_be_retried():
 
 def test_ocr_engines_are_reused_per_settings(stubs):
     built = []
-    manager = ModelManager(ocr_factory=lambda params, threads=None: built.append((params, threads)) or object())
+
+    def make_ocr(params, threads=None):
+        built.append((params, threads))
+        return lambda image: None
+
+    manager = ModelManager(ocr_factory=make_ocr)
     a = manager.ocr(None, threads=2)
     assert manager.ocr(None, threads=2) is a
     assert manager.ocr({"x": 1}, threads=2) is not a

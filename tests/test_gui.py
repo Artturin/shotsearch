@@ -533,8 +533,10 @@ def test_categories_dialog_rejects_unusable_tables(qtbot, indexed_window, app):
         assert dialog.preview_edit.toPlainText() == message
     set_rows(dialog, {"a": "one"})
     qtbot.mouseClick(dialog.add_button, Qt.MouseButton.LeftButton)
-    dialog.table.item(1, 0).setText("a")
-    dialog.table.item(1, 1).setText("two")
+    for column, text in enumerate(["a", "two"]):
+        item = dialog.table.item(1, column)
+        assert item is not None
+        item.setText(text)
     qtbot.mouseClick(dialog.preview_button, Qt.MouseButton.LeftButton)
     assert dialog.preview_edit.toPlainText() == "The name “a” is used twice."
     dialog.table.selectRow(1)
@@ -1041,9 +1043,11 @@ def test_the_wheel_ships_the_wayland_and_xcb_platform_plugins():
 
 def test_only_the_wayland_text_input_warnings_are_filtered():
     quiet_known_qt_noise()
-    noisy = QLoggingCategory("qt.qpa.wayland.textinput")
+    # PySide6's stub asks for bytes, but at run time only a str is accepted
+    noisy = QLoggingCategory("qt.qpa.wayland.textinput")  # ty: ignore[invalid-argument-type]
     assert not noisy.isWarningEnabled() and noisy.isCriticalEnabled()
-    assert QLoggingCategory("qt.qpa.wayland").isWarningEnabled()  # the rest of the platform plugin still speaks up
+    # the rest of the platform plugin still speaks up
+    assert QLoggingCategory("qt.qpa.wayland").isWarningEnabled()  # ty: ignore[invalid-argument-type]
 
 
 def test_data_that_looks_like_html_is_shown_as_text(qtbot, app, pics, stubs, settings):

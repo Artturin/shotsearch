@@ -26,6 +26,11 @@ MODEL = "bench/model"
 
 
 class RandomEmbedder:
+    name, scale = MODEL, 100.0
+
+    def images(self, images):
+        raise NotImplementedError("the benchmark only searches")
+
     def texts(self, texts):
         v = np.random.default_rng(len(texts)).standard_normal((len(texts), DIM)).astype(np.float32)
         return v / np.linalg.norm(v, axis=1, keepdims=True)

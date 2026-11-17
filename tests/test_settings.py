@@ -4,7 +4,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from conftest import make_image
+from conftest import StubEmbedder, make_image
 from test_core import dump, names, opts
 
 from shotsearch import cli
@@ -122,11 +122,11 @@ def test_changing_the_index_file_and_the_model_together_reembeds_the_new_file(ap
     wanted = Settings(db=str(new_db), embedding_model=V2)
 
     preview = preview_settings(app, wanted)
-    assert preview.reembed.needed and preview.reembed.to_embed == 5
+    assert preview.reembed is not None and preview.reembed.needed and preview.reembed.to_embed == 5
     assert preview.pending.index_model == DEFAULT_MODEL and app.settings().db is None  # nothing written
 
     outcome = apply_settings(app, wanted, CancelToken())
-    assert outcome.reembed.applied and outcome.reembed.model_to == V2 and not outcome.pending.model_change
+    assert outcome.reembed is not None and outcome.reembed.applied and outcome.reembed.model_to == V2 and not outcome.pending.model_change
     assert app.stats().model == DEFAULT_MODEL  # the file being left is as it was
     reopened = ShotSearch(models=stubs.manager(), settings_path=app.settings_path,
                           categories_path=app.categories_path)  # as the window reopens it
@@ -343,7 +343,8 @@ def test_a_device_change_does_not_wait_for_a_model_load(stubs):
     thread.join(5)
     assert loaded[0].device == "cpu"  # the load that was running finished on the old device
     assert not manager.is_loaded("m") and manager.status.state is ModelState.NOT_LOADED
-    assert manager.embedder("m").device == "cuda"
+    embedder = manager.embedder("m")
+    assert isinstance(embedder, StubEmbedder) and embedder.device == "cuda"
 
 
 # --------------------------------------------------------------------------- #
@@ -456,7 +457,12 @@ def test_model_names_from_a_file_become_what_rapidocr_accepts():
 
 def test_real_manager_passes_settings_to_the_factories():
     seen = []
-    manager = ModelManager(device="cpu", ocr_factory=lambda params, threads=None: seen.append(params) or object())
+
+    def make_ocr(params, threads=None):
+        seen.append(params)
+        return lambda image: None
+
+    manager = ModelManager(device="cpu", ocr_factory=make_ocr)
     manager.ocr({"Rec.lang_type": "en"}, threads=2)
     assert seen == [{"Rec.lang_type": "en"}]
 
@@ -475,16 +481,22 @@ def run(monkeypatch, tmp_path, stubs, capsys):
         {"reddish": "a red picture", "greenish": "a green picture", "bluish": "a blue picture"}))
     db = tmp_path / "index.db"
 
-    def run(*argv):
+    return CliRun(capsys, config_dir / "config.json", db)
+
+
+class CliRun:
+    """`run(*argv)` runs the command line on `db` and returns (exit code, stdout, stderr)."""
+
+    def __init__(self, capsys, config: Path, db: Path):
+        self.capsys, self.config, self.db = capsys, config, db
+
+    def __call__(self, *argv):
         try:
-            code = cli.main(["--db", str(db), *map(str, argv)])
+            code = cli.main(["--db", str(self.db), *map(str, argv)])
         except SystemExit as e:
             code = e.code
-        out = capsys.readouterr()
+        out = self.capsys.readouterr()
         return code, out.out, out.err
-    run.config = config_dir / "config.json"
-    run.db = db
-    return run
 
 
 def test_cli_config_show_and_init(run, pics):

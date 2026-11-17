@@ -13,6 +13,7 @@ from textual.widgets import Input, Static
 
 from shotsearch.core import IndexOptions, SearchMode, SearchQuery, ShotSearch
 from shotsearch.tui import ShotSearchApp
+from shotsearch.tui.images import BaseImage
 from shotsearch.tui.screens import DetailScreen, IndexScreen
 
 SIZE = (140, 45)
@@ -72,10 +73,12 @@ def test_search_fills_the_list_and_the_preview_follows_the_cursor(indexed, pics)
             assert {Path(r.path).name for r in results.results[:3]} == {"red1.png", "red2.png", "red3.png"}
             assert results.has_focus and "Model: ready" in app.status_text
             first = results.current
+            assert first is not None
             await until(pilot, lambda: first.path in static_text(app.main, "#preview-info"))
             await pilot.press("down")
             assert results.cursor == 1
             second = results.current
+            assert second is not None
             await until(pilot, lambda: second.path in static_text(app.main, "#preview-info")
                         and "picture" in static_text(app.main, "#preview-info"))  # the OCR text arrived too
             await pilot.press("k")
@@ -185,6 +188,12 @@ def notes(app) -> list[tuple[str, str]]:
     return [(n.message, n.severity) for n in app._notifications]
 
 
+def stale_ocr(app) -> int | None:
+    """Images whose text came from other OCR settings, as the status line knows it; None: not loaded yet."""
+    overview = app.overview
+    return overview.pending.stale_ocr if overview is not None and overview.pending is not None else None
+
+
 def test_details_copy_and_open(indexed, pics, tmp_path, monkeypatch):
     opened = fake_opener(tmp_path, monkeypatch)
 
@@ -202,13 +211,14 @@ def test_details_copy_and_open(indexed, pics, tmp_path, monkeypatch):
             await pilot.press("enter")
             await until(pilot, lambda: isinstance(app.screen, DetailScreen))
             screen = app.screen
+            assert isinstance(screen, DetailScreen)
             await until(pilot, lambda: screen.text == "green picture")
             from textual.widgets import TextArea
             assert screen.query_one("#detail-text", TextArea).text == "green picture"
             assert screen.query_one("#detail-text", TextArea).read_only
             info = static_text(screen, "#detail-info")
             assert str(pics / "green.png") in info and "Category: greenish 1.00" in info and "8×8" in info
-            await until(pilot, lambda: screen.query_one("#detail-image").image is not None)
+            await until(pilot, lambda: screen.query_one("#detail-image", BaseImage).image is not None)
             await pilot.press("t")
             assert app.clipboard == "green picture"
             await pilot.press("y")
@@ -459,14 +469,14 @@ def test_index_run_and_cancel(app, pics, stubs, tmp_path):
             await until(pilot, lambda: "5 images" in tui.status_text)  # the status line followed
 
             stubs.ocr.__class__ = type("SlowOCR", (type(stubs.ocr),), {"__call__": slow_ocr})
-            screen.report = None
+            previous = screen.report
             screen.query_one("#folder", Input).value = str(folder)
             await pilot.click("#start")
             await until(pilot, started.is_set)
             await pilot.press("ctrl+x")
             assert static_text(screen, "#current") == "Cancelling…" and screen.query_one("#cancel").disabled
             release.set()
-            await until(pilot, lambda: screen.report is not None)
+            await until(pilot, lambda: screen.report is not previous)
             assert screen.report.cancelled and screen.report.analysed == 0
             assert static_text(screen, "#summary").startswith("Cancelled. 0 of 12 image(s)")
             assert app.stats().total == 5
@@ -948,7 +958,7 @@ def test_a_write_that_ends_after_its_screen_closed_still_refreshes_the_status(in
         app = ShotSearchApp(indexed)
         async with app.run_test(size=SIZE) as pilot:
             await until(pilot, lambda: app.overview is not None)
-            assert app.overview.pending.stale_ocr == 5
+            assert stale_ocr(app) == 5
             screen = await open_screen(pilot, "m", "ModelsScreen")
             await pilot.press("o")
             await until(pilot, lambda: screen.armed == "ocr")
@@ -961,7 +971,7 @@ def test_a_write_that_ends_after_its_screen_closed_still_refreshes_the_status(in
             await until(pilot, lambda: app.writing is None)
             written = indexed.pending().stale_ocr
             assert written < 5  # the cancelled run wrote what it had done
-            await until(pilot, lambda: app.overview.pending.stale_ocr == written)
+            await until(pilot, lambda: stale_ocr(app) == written)
             assert f"{written} with text from other OCR settings" in app.status_text
     drive(scenario)
 
@@ -1096,10 +1106,12 @@ def test_slash_then_fast_typing_lands_in_the_search_field(indexed):
         async with app.run_test(size=SIZE) as pilot:
             from textual import events
             await pilot.press("escape")  # start from the list, where "/" jumps to the field
+            driver = app._driver
+            assert driver is not None
             for key, char in [("slash", "/"), *((c, c) for c in "nixos")]:  # all queued at once, as a
                 event = events.Key(key, char)                             # terminal delivers a paste
                 event.set_sender(app)
-                app._driver.send_message(event)
+                driver.send_message(event)
             await pilot.pause(0.2)
             assert app.screen is app.main and app.main.query_one("#query", Input).value == "nixos"
             await pilot.press("slash", "o", "s")  # a "/" in the search text is just text
