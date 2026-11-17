@@ -97,6 +97,17 @@ def test_partial_settings_file_keeps_the_other_defaults(app):
     assert app.settings() == Settings(device="cpu")
 
 
+def test_remembering_a_folder_typed_another_way_adds_it_once(app, pics, tmp_path, monkeypatch):
+    """"Remember this folder" (GUI and TUI index screens) kept every spelling as another folder."""
+    from shotsearch.common.actions import run_index
+    from shotsearch.core import IndexOptions
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for typed in (pics, f"{pics}/", "~/pics", f"{pics}/sub/..", pics / "sub"):
+        run_index(app, IndexOptions(paths=[typed], jobs=1), dry_run=False, remember=True, cancel=CancelToken())
+    assert app.settings().folders == (str(pics.resolve()), str((pics / "sub").resolve()))
+
+
 # --------------------------------------------------------------------------- #
 # embedding model
 # --------------------------------------------------------------------------- #

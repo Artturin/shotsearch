@@ -3,6 +3,7 @@ preview, then the real thing. They run on a worker thread and return plain data.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from shotsearch.core import (
     CancelToken,
@@ -26,8 +27,15 @@ def run_index(core: ShotSearch, opts: IndexOptions, *, dry_run: bool, remember: 
     Runs on the writer thread."""
     report = core.index(opts, dry_run=dry_run, progress=progress, cancel=cancel)
     if remember and not dry_run and report.plan is not None and opts.paths:
+        # compared and stored as the folder the run walked (the index resolves its roots the same way):
+        # ~/x, /home/u/x and /home/u/x/ are one folder
         settings = core.settings()
-        new = [str(p) for p in opts.paths if str(p) not in settings.folders]
+        known = {folder.resolve() for folder in core.folders()}
+        new = []
+        for path in (Path(p).expanduser().resolve() for p in opts.paths):
+            if path not in known:
+                known.add(path)
+                new.append(str(path))
         if new:
             core.write_settings(replace(settings, folders=(*settings.folders, *new)))
     return report
