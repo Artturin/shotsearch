@@ -13,6 +13,7 @@ sort them into categories. Everything runs locally.
 ## Setup
 
 Dependencies are managed with [uv](https://docs.astral.sh/uv/) (`pyproject.toml` + `uv.lock`).
+Python 3.12 or newer (textual-image, used by the TUI, needs it).
 
 ```sh
 nix develop               # NixOS: provides uv, Python and native libs (also Qt's), then runs `uv sync`
@@ -20,15 +21,16 @@ nix develop               # NixOS: provides uv, Python and native libs (also Qt'
 uv sync                   # creates .venv; first run: also commit the generated uv.lock
 uv sync --extra heic      # optional HEIC/HEIF support
 uv sync --extra gui       # optional: the Qt GUI (PySide6-Essentials)
+uv sync --extra tui       # optional: the terminal UI (Textual + textual-image)
 uv run shotsearch --help
 uv run pytest             # tests (no models, network or display needed)
 uv tool install .         # optional: put `shotsearch` on your PATH
-uv tool install '.[gui]'  # ... or with the GUI
+uv tool install '.[gui]'  # ... or with the GUI (or '.[tui]', or '.[gui,tui]')
 ```
 
-A plain `uv sync` installs the `dev` group, which includes PySide6 and pytest-qt
-so the GUI tests run. `uv sync --no-dev` (or `uv tool install .`) gives the lean
-CLI without Qt.
+A plain `uv sync` installs the `dev` group, which includes PySide6, pytest-qt,
+Textual and textual-image so the GUI and TUI tests run. `uv sync --no-dev` (or
+`uv tool install .`) gives the lean CLI without either.
 
 torch comes from PyTorch's CPU-only index (set in `pyproject.toml`), which
 avoids several GB of GPU libraries. A GPU build gains little for indexing: OCR
@@ -199,6 +201,47 @@ It runs natively on Wayland: with `WAYLAND_DISPLAY` set it asks Qt for
 scale factor, fractional ones included. The PySide6 wheel brings its own Qt; on
 NixOS the system libraries it links against come from the flake's dev shell.
 
+## TUI
+
+```sh
+uv sync --extra tui
+ss tui                      # same --db / --profile / SHOTSEARCH_DB as the CLI
+ss tui --images kitty       # force how images are drawn (see below)
+```
+
+The same features as the GUI, from the keyboard. It starts in the results list,
+so the one-letter keys work straight away; the footer lists the keys of the
+current screen.
+
+| Key | |
+|---|---|
+| `/` | search field (Enter searches and returns to the list; Esc returns too) |
+| `↑` `↓` `j` `k`, PgUp/PgDn, Home/End | move in the results; the preview follows |
+| `Enter` | details: large image, OCR text, category and score |
+| `y` / `t` / `o` | copy the path / copy the text (details) / open the folder in the file manager |
+| `i` | index a folder: dry run, keep missing, retry failed, redo OCR text, all of the profile's folders; progress with the current file; `ctrl+x` cancels |
+| `c` | edit the categories as `name: prompt` lines; `ctrl+p` previews (dry run), `ctrl+s` applies |
+| `m` | the models in use (read-only) and what is pending; `r` previews a re-embed, `o` previews redoing OCR text, `Enter` runs what was previewed |
+| `p` | switch profile, or `n` for a new one |
+| `!` | anything that was printed or warned about while the TUI ran |
+| `Esc` / `q` | back / quit |
+
+The mode (hybrid, text, description), the category filter and the result
+limit sit next to the search field (Tab to reach them). Changing the mode or
+the category searches again.
+
+Images use [textual-image](https://github.com/lnqs/textual-image): the kitty
+graphics protocol in kitty, Sixel where the terminal reports it, coloured
+half-cells otherwise. What the terminal supports is asked once at start-up.
+`--images auto|kitty|sixel|halfcell|unicode` (or `SHOTSEARCH_TUI_IMAGES`)
+overrides that, for example inside tmux, which needs
+`set -g allow-passthrough on` for kitty graphics. Copying uses OSC 52, which
+kitty supports; other terminals may need it enabled.
+
+Only the rows on screen exist as widgets and load thumbnails, so a long result
+list scrolls as fast as a short one. Nothing is printed over the interface:
+output and warnings from libraries end up under `!`.
+
 ## Code layout
 
 ```
@@ -206,15 +249,20 @@ src/shotsearch/
   core/   indexing, search, categories, models, SQLite. No printing, no argument
           parsing, no UI imports: returns dataclasses, raises ShotsearchError
           subclasses, reports progress through a callback, stops on a CancelToken.
+  common/ what the frontends share without being core logic: wording, the
+          preview/apply workflows, the status line's data, an LRU cache. No UI imports.
   cli/    the command line: arguments in, text out
   gui/    the Qt 6 (PySide6) interface
+  tui/    the terminal interface (Textual); no Qt
 ```
 
-Both frontends hold one `shotsearch.core.ShotSearch` and call the same methods.
-Every operation that changes something (`index`, `prune`, `recategorize`,
-`reembed`, writing categories or settings) takes `dry_run` and then returns the
-same plan object without writing. Another frontend, such as a terminal UI, goes
-next to `cli/` and `gui/` and needs nothing changed in `core/`.
+All three frontends hold one `shotsearch.core.ShotSearch` and call the same
+methods. Long operations report through a progress callback and stop on a
+`CancelToken`; the GUI turns those into Qt signals, the TUI into Textual
+messages. Every operation that changes something (`index`, `prune`,
+`recategorize`, `reembed`, writing categories or settings) takes `dry_run` and
+then returns the same plan object without writing. Tests check the boundaries:
+the core and `common/` import no UI, the TUI no Qt, the GUI no Textual.
 
 ## Notes and limits (v1)
 
