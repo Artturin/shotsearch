@@ -511,6 +511,34 @@ def test_leaving_the_index_screen_cancels_a_run(app, stubs, tmp_path):
 # categories, models, profiles
 # --------------------------------------------------------------------------- #
 
+def test_category_names_with_colons_survive_the_text_editor():
+    from shotsearch.common.categories import (
+        categories_from_text,
+        categories_to_text,
+        names_not_editable_as_text,
+    )
+
+    categories = {"type:meme": "a meme: text over a picture", "a:": "x", "plain": "a: b: c"}
+    assert categories_from_text(categories_to_text(categories)) == categories
+    assert categories_from_text("name:prompt\nother : spaced") == {"name": "prompt", "other": "spaced"}
+    assert names_not_editable_as_text(categories) == []
+    assert names_not_editable_as_text({"a: b": "x", "c:d": "y"}) == ["a: b"]
+
+
+def test_the_categories_screen_says_which_names_it_cannot_edit(indexed):
+    import json
+
+    indexed.categories_path.write_text(json.dumps({"memes: cats": "a cat meme", "other": "anything else"}))
+
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            screen = await open_screen(pilot, "c", "CategoriesScreen")
+            assert static_text(screen, "#outcome").startswith(
+                "“memes: cats”: a name with “: ” in it cannot be edited here")
+    drive(scenario)
+
+
 def test_categories_preview_is_a_dry_run_then_apply(indexed):
     import json
 

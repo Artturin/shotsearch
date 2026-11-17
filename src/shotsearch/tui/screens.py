@@ -19,7 +19,7 @@ from textual.widgets import Button, Footer, Input, Label, OptionList, ProgressBa
 from textual.widgets.option_list import Option
 
 from shotsearch.common.actions import apply_categories, preview_categories, run_index
-from shotsearch.common.categories import categories_from_text, categories_to_text
+from shotsearch.common.categories import categories_from_text, categories_to_text, names_not_editable_as_text
 from shotsearch.common.overview import lookup
 from shotsearch.common.text import (
     category_label,
@@ -358,6 +358,9 @@ class CategoriesScreen(SubScreen):
             categories = self.core.categories()
         except ShotsearchError as e:  # an unusable categories.json: start from the built-in list
             categories, note = dict(DEFAULT_CATEGORIES), f"{e}\nShowing the built-in categories instead."
+        if names := names_not_editable_as_text(categories):
+            note = (f"{', '.join(f'“{n}”' for n in names)}: a name with “: ” in it cannot be edited here; "
+                    "saving would split it at the “: ”. Rename it in the GUI or in categories.json first.")
         yield Label("One category per line as “name: prompt”. A prompt is a short description of what the image looks like.")
         yield TextArea(categories_to_text(categories), id="categories")
         yield Static(note, id="outcome", markup=False)
