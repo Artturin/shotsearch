@@ -12,7 +12,6 @@
       let
         pkgs = inputs.nixpkgs.legacyPackages.${system};
         python = pkgs.python313;
-        pythonPkgs = pkgs.python312Packages;
       in
       {
         # Dev shell for shotsearch on NixOS: uv manages the Python deps (uv.lock),
