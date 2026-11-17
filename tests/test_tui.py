@@ -591,3 +591,20 @@ def test_starts_in_the_list_so_the_letter_keys_work(indexed):
             await pilot.press("escape")
             assert app.focused is app.main.results
     drive(scenario)
+
+
+def test_slash_then_fast_typing_lands_in_the_search_field(indexed):
+    """Keys that arrive together (fast typing, a paste) go where the cursor is after `/`."""
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            from textual import events
+            for key, char in [("slash", "/"), *((c, c) for c in "nixos")]:  # all queued at once, as a
+                event = events.Key(key, char)                             # terminal delivers a paste
+                event.set_sender(app)
+                app._driver.send_message(event)
+            await pilot.pause(0.2)
+            assert app.screen is app.main and app.main.query_one("#query", Input).value == "nixos"
+            await pilot.press("slash", "o", "s")  # a "/" in the search text is just text
+            assert app.main.query_one("#query", Input).value == "nixos/os"
+    drive(scenario)

@@ -60,7 +60,9 @@ class MainScreen(Tasks, Screen):
     """Search bar on top, the results on the left, a preview of the highlighted one on the right."""
 
     BINDINGS: ClassVar[list[Binding]] = [
-        Binding("slash", "focus_search", "Search", key_display="/"),
+        # priority: the app runs it before handing the following keys to whatever has focus, so
+        # "/nixos" typed fast or pasted lands in the field (otherwise "i" would open the index screen)
+        Binding("slash", "focus_search", "Search", key_display="/", priority=True),
         Binding("escape", "focus_results", "Results", show=False),
         Binding("y", "copy_path", "Copy path"),
         Binding("o", "open_folder", "Open folder"),
@@ -210,7 +212,10 @@ class MainScreen(Tasks, Screen):
 
     def action_focus_search(self):
         query = self.query_one("#query", Input)
-        query.focus()
+        if query.has_focus:  # a "/" typed in the search text itself (the binding sees it first)
+            query.insert_text_at_cursor("/")
+            return
+        self.set_focus(query)  # at once: the keys right behind it must already go to the field
         query.action_end()
 
     def action_focus_results(self):
