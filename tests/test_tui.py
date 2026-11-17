@@ -231,7 +231,7 @@ def test_open_folder_says_what_happens(indexed, pics, tmp_path, monkeypatch):
     async def scenario():
         app = ShotSearchApp(indexed)
         async with app.run_test(size=SIZE) as pilot:
-            await pilot.press("o")  # nothing searched yet
+            await pilot.press("escape", "o")  # from the search field to the list; nothing searched yet
             assert notes(app)[-1] == ("No result highlighted", "information")
 
             await search(pilot, "green picture", SearchMode.TEXT)
@@ -389,6 +389,9 @@ def test_only_visible_rows_get_thumbnails(app, tmp_path):
 # --------------------------------------------------------------------------- #
 
 async def open_screen(pilot, key, cls_name):
+    app = pilot.app
+    if app.screen is app.main and app.focused is app.main.query_one("#query", Input):
+        await pilot.press("escape")  # the letter keys are text in the search field: to the list first
     await pilot.press(key)
     await until(pilot, lambda: type(pilot.app.screen).__name__ == cls_name)
     await pilot.pause(0.05)
@@ -1063,20 +1066,26 @@ def test_prints_go_to_the_messages_screen(indexed):
     drive(scenario)
 
 
-def test_starts_in_the_list_so_the_letter_keys_work(indexed):
+def test_starts_in_the_search_field_and_esc_reaches_the_letter_keys(indexed):
     async def scenario():
         app = ShotSearchApp(indexed)
         async with app.run_test(size=SIZE) as pilot:
+            query = app.main.query_one("#query", Input)
+            assert app.focused is query
+            await until(pilot, lambda: app.overview is not None)  # filling the category filter keeps the focus
+            await pilot.pause(0.05)
+            assert app.focused is query
+            await pilot.press("i", "q")  # in the search field, letters are text
+            assert query.value == "iq" and app.is_running and app.screen is app.main
+            await pilot.press("escape")
             assert app.focused is app.main.results
             await pilot.press("i")
             await until(pilot, lambda: type(app.screen).__name__ == "IndexScreen")
             await pilot.press("escape")
+            await until(pilot, lambda: app.screen is app.main)
+            assert app.focused is app.main.results  # back where it was, not in the search field again
             await pilot.press("slash")
-            assert app.focused is app.main.query_one("#query", Input)
-            await pilot.press("i", "q")  # in the search field, letters are text
-            assert app.main.query_one("#query", Input).value == "iq" and app.is_running
-            await pilot.press("escape")
-            assert app.focused is app.main.results
+            assert app.focused is query
     drive(scenario)
 
 
@@ -1086,6 +1095,7 @@ def test_slash_then_fast_typing_lands_in_the_search_field(indexed):
         app = ShotSearchApp(indexed)
         async with app.run_test(size=SIZE) as pilot:
             from textual import events
+            await pilot.press("escape")  # start from the list, where "/" jumps to the field
             for key, char in [("slash", "/"), *((c, c) for c in "nixos")]:  # all queued at once, as a
                 event = events.Key(key, char)                             # terminal delivers a paste
                 event.set_sender(app)

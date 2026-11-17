@@ -209,9 +209,9 @@ ss tui                      # same --db / --profile / SHOTSEARCH_DB as the CLI
 ss tui --images kitty       # force how images are drawn (see below)
 ```
 
-The same features as the GUI, from the keyboard. It starts in the results list,
-so the one-letter keys work straight away; the footer lists the keys of the
-current screen.
+The same features as the GUI, from the keyboard. It starts in the search field,
+so you can type a query straight away; `Esc` moves to the results list, where
+the one-letter keys below work. The footer lists the keys of the current screen.
 
 | Key | |
 |---|---|
