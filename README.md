@@ -8,7 +8,7 @@ sort them into categories. Everything runs locally.
 | OCR | RapidOCR (PP-OCRv6 small, bundled ONNX) | no download, CPU is fine |
 | Embeddings | SigLIP 2 (`google/siglip2-base-patch16-224`) | downloaded from Hugging Face on first run |
 | Categories | zero-shot against prompts in `categories.json` | change them any time, no re-indexing |
-| Storage | SQLite: FTS5 trigram index + float32 vectors | `~/.local/share/shotsearch/index.db` |
+| Storage | SQLite: FTS5 trigram index + float32 vectors | `~/.local/share/shotsearch/index.db` (Windows: `%LOCALAPPDATA%\shotsearch`) |
 
 ## Setup
 
@@ -52,6 +52,31 @@ is CPU-side pre- and post-processing. Measured on a Radeon RX 9060 XT with the
 ROCm 7.2 build (6.7 GB) and RapidOCR's torch engine on the GPU: 70-76 s instead
 of 81-83 s for 65 images.
 
+### Windows
+
+The GUI and every CLI command run on Windows, except `tui` and `pick`, which are
+Linux-only and stop with a message saying so. Use the `cpu` extra: `rocm` is
+Linux-only as well.
+
+```powershell
+uv sync --extra cpu --extra gui
+uv run shotsearch gui
+uv tool install '.[cpu,gui]'   # optional: put `shotsearch` on your PATH
+```
+
+- Settings (`config.json`, `categories.json`, profiles, and the GUI's
+  `shotsearch.ini`) live in `%APPDATA%\shotsearch`. The index lives in
+  `%LOCALAPPDATA%\shotsearch\index.db`, out of the roaming profile. Where this
+  README says `~/.config/shotsearch` or `~/.local/share/shotsearch`, read those.
+  `XDG_CONFIG_HOME` and `XDG_DATA_HOME` still take precedence when set.
+- Paths in `config.json` are JSON strings: write `"C:/Users/me/Pictures"` or
+  `"C:\\Users\\me\\Pictures"`.
+- Indexing a whole drive skips hidden and system folders such as `$RECYCLE.BIN`.
+- Without Developer Mode, Hugging Face warns on the first model download that it
+  cannot create symlinks. That is harmless; its cache just takes more space.
+- Profile names that Windows cannot use for a folder (`con`, `nul`, `com1`, ...)
+  are refused on every system.
+
 
 ```sh
 alias ss='uv run shotsearch'
@@ -70,7 +95,7 @@ ss search -s "cat on a keyboard"   # meaning only
 ss search -c meme "monday"         # within one category
 ss search -c anime                 # everything in a category, best matches first
 ss search -k 100 --json "error"    # more results, machine-readable (includes "similarity")
-ss pick "error"                    # choose in fzf with image previews (chafa)
+ss pick "error"                    # choose in fzf with image previews (chafa); not on Windows
 ss show ~/Pictures/Screenshots/x.png
 ss stats --errors
 ss prune -n                        # index entries whose file is gone (index does this too)
@@ -219,7 +244,7 @@ ss gui                      # same --db / SHOTSEARCH_DB as the CLI
 - SigLIP is loaded on the first hybrid or description search and stays loaded;
   the status bar shows its state (not loaded, loading, ready) and the index size.
 - Window size, splitter positions, search mode, whole words and recent folders are kept in
-  `~/.config/shotsearch/shotsearch.ini`.
+  `~/.config/shotsearch/shotsearch.ini` (`%APPDATA%\shotsearch\shotsearch.ini` on Windows).
 
 It runs natively on Wayland: with `WAYLAND_DISPLAY` set it asks Qt for
 `wayland;xcb` (Wayland first, X11/XWayland as the fallback). Set
@@ -228,6 +253,8 @@ scale factor, fractional ones included. The PySide6 wheel brings its own Qt; on
 NixOS the system libraries it links against come from the flake's dev shell.
 
 ## TUI
+
+Linux only: not supported on Windows.
 
 ```sh
 uv sync --extra tui

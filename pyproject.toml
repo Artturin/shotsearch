@@ -15,13 +15,13 @@ dependencies = [
 
 [project.optional-dependencies]
 heic = ["pillow-heif>=0.18"]
-# torch: pick exactly one of `cpu` and `rocm` (see the indexes below).
+# torch: pick exactly one of `cpu` and `rocm` (see the indexes below). rocm is Linux-only.
 cpu = ["torch>=2.4"]
 rocm = ["torch==2.14.1+rocm7.2", "triton-rocm"]
 # `shotsearch gui`. Essentials has QtCore/QtGui/QtWidgets and the Wayland and xcb
 # platform plugins; nothing here needs the (much larger) add-ons.
 gui = ["PySide6-Essentials>=6.8"]
-# `shotsearch tui`. textual-image draws through the kitty graphics protocol, with Sixel
+# `shotsearch tui`, Linux-only. textual-image draws through the kitty graphics protocol, with Sixel
 # and Unicode fallbacks for other terminals.
 tui = ["textual>=8", "textual-image[textual]>=0.14"]
 
