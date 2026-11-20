@@ -114,9 +114,13 @@ def replace_file(src: Path, dst: Path, platform: str = sys.platform, replace=Non
 
 def write_text_atomic(path: Path, text: str):
     """Replace `path` with `text` all at once: a crash or a full disk leaves the old file, never a
-    truncated one. The file keeps its permissions; a new one gets the usual ones (umask)."""
+    truncated one. The file keeps its permissions; a new one gets the usual ones (umask). A symlink
+    stays one: the file it points to is replaced (config linked from a dotfiles folder), else the
+    link would be swapped for a file and stop following it."""
     import stat
     import uuid
+    if path.is_symlink():
+        path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     # 0o666 & ~umask, as open() does. O_BINARY (Windows only): else the C runtime turns each \n,

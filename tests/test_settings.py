@@ -783,6 +783,26 @@ def test_writing_keeps_the_file_permissions(app):
     assert stat.S_IMODE(app.settings_path.stat().st_mode) == 0o600 and app.settings().device == "cuda"
 
 
+def test_writing_through_a_symlink_keeps_the_link(app, tmp_path):
+    """config.json and categories.json linked from a dotfiles folder (or home-manager): saving
+    replaces the file the link points to. Replaced itself, the link silently stopped following it."""
+    from conftest import symlink_or_skip
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    (dotfiles / "config.json").write_text("{}\n")
+    (dotfiles / "categories.json").write_text(app.categories_path.read_text())
+    app.categories_path.unlink()
+    symlink_or_skip(app.settings_path, dotfiles / "config.json")
+    symlink_or_skip(app.categories_path, dotfiles / "categories.json")
+
+    app.write_settings(Settings(device="cpu"))
+    app.write_categories({"cats": "a photo of a cat"})
+    assert app.settings_path.is_symlink() and app.categories_path.is_symlink()
+    assert json.loads((dotfiles / "config.json").read_text())["device"] == "cpu"
+    assert json.loads((dotfiles / "categories.json").read_text()) == {"cats": "a photo of a cat"}
+    assert sorted(p.name for p in dotfiles.iterdir()) == ["categories.json", "config.json"]  # no temp file left
+
+
 def _umask() -> int:
     import os
     mask = os.umask(0)
