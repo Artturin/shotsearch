@@ -108,10 +108,12 @@ def test_search_output_formats(run, pics):
     code, out, _ = run("search", "--paths", "-c", "reddish")
     assert code == 0 and sorted(out.split()) == sorted(str(p) for p in pics.rglob("red*.png"))
 
+    # like grep: 1 for no matches, 2 for an error, so a script can tell them apart
     assert run("search", "-t", "nomatchhere") == (1, "", "no matches\n")
-    assert run("search") == (1, "", "shotsearch: error: give a query, a --category, or both\n")
+    assert run("search", "--paths", "-t", "nomatchhere") == (1, "", "")
+    assert run("search") == (2, "", "shotsearch: error: give a query, a --category, or both\n")
     code, _, err = run("search", "-c", "memes", "x")
-    assert code == 1 and err == ("shotsearch: error: no images in category 'memes'; "
+    assert code == 2 and err == ("shotsearch: error: no images in category 'memes'; "
                                  "the index has: bluish, greenish, reddish\n")
 
 
@@ -138,7 +140,7 @@ def test_show_and_stats(run, pics):
     assert code == 0 and out.splitlines() == [
         str(pics / "green.png"), "  category  greenish (1.00)", "  size      8x8, " + str(
             (pics / "green.png").stat().st_size) + " bytes", "  ocr conf  0.90", "", "Text", "green picture"]
-    assert run("show", "/nonexistent.png") == (1, "", "shotsearch: error: not in index: /nonexistent.png\n")
+    assert run("show", "/nonexistent.png") == (2, "", "shotsearch: error: not in index: /nonexistent.png\n")
 
     code, out, err = run("stats", "--errors")
     assert code == 0 and err == ""
@@ -148,7 +150,7 @@ def test_show_and_stats(run, pics):
 
 
 def test_recategorize_and_stale_warning(run, pics, tmp_path):
-    assert run("recategorize")[::2] == (1, "shotsearch: error: index has no embeddings yet; run `index` first\n")
+    assert run("recategorize")[::2] == (2, "shotsearch: error: index has no embeddings yet; run `index` first\n")
     run("index", pics)
     cats = tmp_path / "config" / "shotsearch" / "categories.json"
     cats.write_text(json.dumps({"warm": "a red picture", "greenish": "a green picture", "bluish": "a blue picture"}))
@@ -164,7 +166,7 @@ def test_recategorize_and_stale_warning(run, pics, tmp_path):
 def test_categories_init(run, tmp_path):
     cats = tmp_path / "config" / "shotsearch" / "categories.json"
     assert run("categories")[1].splitlines()[:2] == [f"categories ({cats}):", "  reddish        a red picture"]
-    assert run("categories", "--init") == (1, "", f"shotsearch: error: {cats} already exists\n")
+    assert run("categories", "--init") == (2, "", f"shotsearch: error: {cats} already exists\n")
     cats.unlink()
     assert run("categories")[1].splitlines()[0] == "categories (built-in defaults):"
     assert run("categories", "--init", "-n") == (0, f"[dry-run] would write default categories to {cats}\n", "")
@@ -186,10 +188,10 @@ def test_prune(run, pics):
 
 def test_errors_exit_with_a_message_not_a_traceback(run, pics, tmp_path):
     assert run("index", tmp_path / "nope") == (
-        1, "", f"shotsearch: error: no such file or directory: {tmp_path / 'nope'}\n")
+        2, "", f"shotsearch: error: no such file or directory: {tmp_path / 'nope'}\n")
     run("index", pics)
     code, _, err = run("index", "--model", "other/model", pics)
-    assert code == 1 and err == (
+    assert code == 2 and err == (
         "shotsearch: error: index was built with google/siglip2-base-patch16-224; mixing embedding models "
         "breaks search. Use --model google/siglip2-base-patch16-224, switch the index with "
         "`shotsearch reembed --model other/model`, or start a new index with --db.\n")
@@ -197,7 +199,7 @@ def test_errors_exit_with_a_message_not_a_traceback(run, pics, tmp_path):
 
 def test_pick_without_fzf(run, monkeypatch):
     monkeypatch.setattr(cli, "fzf_available", lambda: False)
-    assert run("pick", "x") == (1, "", "shotsearch: error: fzf is not installed\n")
+    assert run("pick", "x") == (2, "", "shotsearch: error: fzf is not installed\n")
 
 
 def test_pick_pipes_results_through_fzf(run, pics, monkeypatch):
@@ -224,7 +226,7 @@ def test_gui_without_the_extra_explains_what_to_install(run, monkeypatch):
             monkeypatch.setitem(sys.modules, name, None)
     monkeypatch.setitem(sys.modules, "PySide6", None)
     code, out, err = run("gui")
-    assert code == 1 and out == ""
+    assert code == 2 and out == ""
     assert err.startswith("shotsearch: error: the GUI needs PySide6") and "uv sync --extra gui" in err
 
 
@@ -244,7 +246,7 @@ def test_tui_without_the_extra_explains_what_to_install(run, monkeypatch):
             monkeypatch.setitem(sys.modules, name, None)
     monkeypatch.setitem(sys.modules, "textual", None)
     code, out, err = run("tui")
-    assert code == 1 and out == ""
+    assert code == 2 and out == ""
     assert err.startswith("shotsearch: error: the TUI needs Textual") and "uv sync --extra tui" in err
 
 

@@ -546,14 +546,14 @@ def test_cli_config_show_and_init(run, pics):
     assert not run.config.exists()
     assert run("config", "--init")[0] == 0
     assert json.loads(run.config.read_text()) == {"embedding_model": DEFAULT_MODEL, "device": "auto", "ocr": {}}
-    assert run("config", "--init") == (1, "", f"shotsearch: error: {run.config} already exists\n")
+    assert run("config", "--init") == (2, "", f"shotsearch: error: {run.config} already exists\n")
     assert run("config")[1].splitlines()[:2] == [f"settings ({run.config}):", f"  embedding model  {DEFAULT_MODEL}"]
 
 
 def test_cli_broken_config_is_an_error_not_a_traceback(run):
     run.config.write_text("{broken")
     code, out, err = run("stats")
-    assert code == 1 and out == "" and err.startswith(f"shotsearch: error: {run.config}: ")
+    assert code == 2 and out == "" and err.startswith(f"shotsearch: error: {run.config}: ")
 
 
 def test_cli_device_flag_beats_config(run, pics, stubs):

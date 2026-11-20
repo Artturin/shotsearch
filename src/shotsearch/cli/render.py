@@ -25,7 +25,10 @@ def shown(text: str, *, newlines: bool = False, keep: str = "") -> str:
     return text.translate(table)
 
 
-def die(msg: str, code: int = 1):
+EXIT_ERROR = 2  # as grep: 1 means "nothing found" (search, pick); argparse's usage errors are 2 too
+
+
+def die(msg: str, code: int = EXIT_ERROR):
     print(f"{PROG}: error: {shown(msg, newlines=True)}", file=sys.stderr)
     sys.exit(code)
 

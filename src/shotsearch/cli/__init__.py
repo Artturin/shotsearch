@@ -432,7 +432,8 @@ class StoreDb(argparse.Action):
 
 def build_parser():
     from shotsearch import __version__
-    ap = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n\n")[0],
+                                 epilog="exit status: 0 done; 1 no matches (search, pick), or a reembed to run again; 2 error")
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("--db", type=Path, default=default_db(), action=StoreDb,
                     help="index database (default: %(default)s; env SHOTSEARCH_DB)")

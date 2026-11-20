@@ -76,6 +76,9 @@ ss prune -n                        # index entries whose file is gone (index doe
 ss gui                             # the graphical interface, see below
 ```
 
+Exit status, as grep's: 0 when done, 1 when `search` or `pick` finds nothing
+(or `reembed` has to be run again), 2 on an error.
+
 Re-running `index` is incremental:
 - Unchanged files are skipped by size and mtime.
 - Moved, renamed or duplicated files are matched by sha256, and their OCR and

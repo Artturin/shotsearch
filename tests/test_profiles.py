@@ -267,7 +267,7 @@ def test_cli_profiles_create_and_list(run, dirs, pics):
     assert code == 0 and out.startswith("[dry-run] would create profile work in ") and list_profiles() == []
     assert run("profiles", "--create", "work")[0] == 0 and list_profiles() == ["work"]
     assert run("profiles", "--create", "work")[::2] == (
-        1, f"shotsearch: error: profile 'work' already exists ({config / 'profiles' / 'work'})\n")
+        2, f"shotsearch: error: profile 'work' already exists ({config / 'profiles' / 'work'})\n")
 
     write_json(config / "profiles" / "work" / "config.json", {"folders": [str(pics)]})
     assert run("--profile", "work", "index")[0] == 0  # no paths: the profile's folders
@@ -316,11 +316,11 @@ def test_cli_profiles_works_while_the_selected_profile_or_a_config_is_unusable(r
     code, out, _ = run("profiles")
     assert code == 0 and out.splitlines()[1].startswith("* default             ? images  (")
     assert run("profiles", "--create", "home")[0] == 0 and list_profiles() == ["gone", "home"]
-    assert run("stats")[0] == 1  # a command that needs the index still says what is wrong
+    assert run("stats")[0] == 2  # a command that needs the index still says what is wrong
 
 
 def test_cli_errors_for_profiles(run, dirs):
-    assert run("--profile", "nope", "stats") == (1, "", "shotsearch: error: no profile 'nope'; there is: default\n")
+    assert run("--profile", "nope", "stats") == (2, "", "shotsearch: error: no profile 'nope'; there is: default\n")
     code, _, err = run("index")
-    assert code == 1 and err == (
+    assert code == 2 and err == (
         f'shotsearch: error: give the folders to index, or list them as "folders" in {dirs[0] / "config.json"}\n')
