@@ -675,6 +675,44 @@ def test_short_queries_match_percent_and_underscore_literally(app, tmp_path):
     assert names(app.search(SearchQuery("\\", SearchMode.TEXT))) == ["slash.png"]  # the escape character itself
 
 
+def test_text_search_lists_whole_words_first(app, tmp_path):
+    """Whole words, then word starts, then the term inside a word; within each, the FTS ranking.
+    bm25 alone would put the short text with three "red"s inside words first."""
+    con = app.db.writer()
+    with con:
+        con.executemany("INSERT INTO files(path, ocr_text) VALUES (?, ?)", [
+            (str(tmp_path / "inside.png"), "covered powdered tired"),
+            (str(tmp_path / "start.png"), "redo the build once more, and then again"),
+            (str(tmp_path / "word.png"), "a red alert was raised over the whole long day"),
+            (str(tmp_path / "word2.png"), "Red."),
+            (str(tmp_path / "mixed.png"), "red covered redo, written down in some longer text")])
+    found = names(app.search(SearchQuery("red", SearchMode.TEXT)))
+    assert set(found[:3]) == {"word.png", "word2.png", "mixed.png"} and found[3:] == ["start.png", "inside.png"]
+    assert set(names(app.search(SearchQuery("red", SearchMode.TEXT, limit=2)))) <= set(found[:3])
+    # a hit is as good as its worst term: "red" is inside a word in inside.png, "cove" starts one in mixed.png
+    assert names(app.search(SearchQuery("red cove", SearchMode.TEXT))) == ["mixed.png", "inside.png"]
+    assert names(app.search(SearchQuery("re", SearchMode.TEXT, limit=10)))[-1] == "inside.png"  # LIKE too
+
+
+@pytest.mark.parametrize(("texts", "terms", "expected"), [
+    (["a cat sat"], ["cat"], "WORD"),
+    (["Cat."], ["cat"], "WORD"),
+    (["notification, then a catch"], ["cat"], "WORD_START"),  # the best place counts
+    (["notification"], ["cat"], "INSIDE"),
+    (["my_cat"], ["cat"], "INSIDE"),               # _ is part of a word
+    (["flake.nix"], [".nix"], "WORD"),             # an end that is not a letter needs no boundary
+    (["c++17"], ["c++"], "WORD"),
+    (["abc++"], ["c++"], "INSIDE"),
+    (["ÄPFEL kaufen"], ["äpfel"], "WORD"),
+    (["notification", "Cat"], ["cat"], "WORD"),    # in either column: OCR text or description
+    (["red redo"], ["red", "redo"], "WORD"),
+    (["red covered"], ["red", "cove"], "WORD_START"),  # a hit is as good as its worst term
+])
+def test_rate_finds_word_boundaries(texts, terms, expected):
+    from shotsearch.core.search import Match, rate
+    assert rate(texts, terms) is Match[expected]
+
+
 def test_text_search_limit_above_pool(app, tmp_path):
     from shotsearch.core.config import SEARCH_POOL
     con = app.db.writer()

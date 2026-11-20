@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import enum
-import re
 import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -28,29 +27,43 @@ def fts_expr(terms: list[str]) -> str:
     return " ".join('"' + t.replace('"', '""') + '"' for t in terms)
 
 
-def _word_patterns(term: str) -> tuple[re.Pattern, re.Pattern]:
-    """`term` at the start of a word, and as a whole word. An end of the term that is not a word
-    character (".nix", "c++") needs no word boundary there."""
-    left = r"(?<!\w)" if re.match(r"\w", term) else ""
-    right = r"(?!\w)" if re.match(r"\w", term[-1]) else ""
-    return re.compile(left + re.escape(term), re.IGNORECASE), re.compile(left + re.escape(term) + right, re.IGNORECASE)
+def _is_word_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
 
 
-def rate(texts, patterns) -> Match:
-    """How a hit whose text is `texts` matches: by its worst term, each where it matches best."""
+def _rate_term(text: str, term: str) -> Match:
+    """Where `term` is in `text` at best (both in lower case). An end of the term that is not a
+    word character (".nix", "c++") needs no word boundary there."""
+    left, right = _is_word_char(term[0]), _is_word_char(term[-1])
+    best = Match.INSIDE
+    i = text.find(term)
+    while i >= 0:
+        if not (left and i and _is_word_char(text[i - 1])):
+            end = i + len(term)
+            if not (right and end < len(text) and _is_word_char(text[end])):
+                return Match.WORD
+            best = Match.WORD_START
+        i = text.find(term, i + 1)
+    return best
+
+
+def rate(texts, terms: list[str]) -> Match:
+    """How a hit whose text is `texts` matches `terms` (lower case): by its worst term, each
+    where it matches best."""
+    texts = [t.lower() for t in texts]
     worst = Match.WORD
-    for start, whole in patterns:
-        if any(whole.search(t) for t in texts):
-            continue
-        if not any(start.search(t) for t in texts):
-            return Match.INSIDE
-        worst = Match.WORD_START
+    for term in terms:
+        best = max(_rate_term(text, term) for text in texts)
+        if best is Match.INSIDE:
+            return best
+        worst = min(worst, best)
     return worst
 
 
 def text_search(con, query, limit, category, least=Match.INSIDE):
-    """(id, snippet) of the images whose text has every term of `query`, best first. Hits that
-    match worse than `least` are left out."""
+    """(id, snippet) of the images whose text has every term of `query`: those where the terms are
+    whole words first, then word starts, then those with a term inside a word; within each, by
+    bm25. Hits that match worse than `least` are left out."""
     cat_sql, cat_arg = (" AND f.category = ?", [category]) if category else ("", [])
     terms = [t for t in query.split() if len(t) >= 3]  # trigram tokenizer: shorter terms can't use the index
     if terms:
@@ -63,14 +76,19 @@ def text_search(con, query, limit, category, least=Match.INSIDE):
         rows = con.execute("SELECT f.id, f.ocr_text, f.description FROM files f "
                            f"WHERE (f.ocr_text LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\'){cat_sql}",
                            [like, like, *cat_arg])
-    patterns = [_word_patterns(t) for t in terms]
-    ids = []
+    terms = [t.lower() for t in terms]
+    hits: list[tuple[Match, int]] = []
+    words = 0
     with contextlib.closing(rows):
         for fid, *texts in rows:
-            if rate(texts, patterns) >= least:
-                ids.append(fid)
-                if len(ids) == limit:
+            match = rate(texts, terms)
+            if match >= least:
+                hits.append((match, fid))
+                words += match is Match.WORD
+                if words == limit:  # as many whole-word hits as asked for: none further can come before them
                     break
+    hits.sort(key=lambda hit: -hit[0])  # stable: within each kind of match, the order of the query
+    ids = [fid for _, fid in hits[:limit]]
     snippets = _snippets(con, expr, ids) if expr else {}
     return [(fid, snippets.get(fid)) for fid in ids]
 
