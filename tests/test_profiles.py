@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import posix_only
 from test_core import opts
 
 from shotsearch import cli
@@ -99,6 +100,26 @@ def test_unusable_profile_names(name):
         create_profile(name)
     with pytest.raises(ProfileError):
         resolve_profile(name)
+
+
+@pytest.mark.parametrize("name", ["con", "NUL", "Nul.txt", "aux", "prn.x.y", "com1", "LPT9.db", "com0", "work."])
+def test_names_windows_cannot_use_are_refused_everywhere(name, dirs):
+    """Windows cannot make a folder by these names (devices, or a final dot it would drop). They
+    are refused on every system so that profiles can move between them."""
+    with pytest.raises(ProfileError, match="cannot be a folder name on Windows"):
+        create_profile(name)
+    assert not (dirs[0] / "profiles").exists()
+
+
+def test_names_that_only_start_like_a_windows_device_are_fine():
+    assert [create_profile(n).name for n in ("console", "nul-1", "com10", "lpt", "a.b")] == [
+        "console", "nul-1", "com10", "lpt", "a.b"]
+
+
+@posix_only("Windows cannot make such a folder in the first place")
+def test_a_profile_made_under_a_windows_device_name_before_still_works(dirs):
+    (dirs[0] / "profiles" / "con").mkdir(parents=True)
+    assert list_profiles() == ["con"] and resolve_profile("con").name == "con"
 
 
 def test_unknown_and_duplicate_profiles_are_errors():

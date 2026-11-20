@@ -27,6 +27,8 @@ from shotsearch.core.errors import ProfileError
 
 DEFAULT_PROFILE = "default"
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Device names Windows reserves, with any extension, and names it would cut the final dot off
+_WINDOWS_RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?|.*\.", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,10 @@ def create_profile(name: str, *, dry_run: bool = False) -> Profile:
     if name == DEFAULT_PROFILE:
         raise ProfileError(f"{DEFAULT_PROFILE!r} is the name of the profile that always exists", name)
     profile = _named(name)
+    # Refused on every system, so that profiles can move between them. Only here: a profile made
+    # under such a name before (on Linux) is still listed and opened.
+    if _WINDOWS_RESERVED.fullmatch(name):
+        raise ProfileError(f"{name!r} cannot be a folder name on Windows; choose another profile name", name)
     if profile.config_dir.exists():
         raise ProfileError(f"profile {name!r} already exists ({profile.config_dir})", name)
     if not dry_run:
