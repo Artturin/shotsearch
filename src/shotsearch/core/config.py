@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 PROG = "shotsearch"
@@ -23,8 +25,8 @@ RRF_K = 60
 CATEGORY_SCORING = 2
 BUSY_TIMEOUT_MS = 5000
 
-# Edit these, or put your own in $XDG_CONFIG_HOME/shotsearch/categories.json
-# ({"name": "prompt", ...}) and recategorize.
+# Edit these, or put your own in categories.json in config_dir() ({"name": "prompt", ...})
+# and recategorize.
 DEFAULT_CATEGORIES = {
     "screenshot": "a screenshot of a computer or phone screen",
     "anime": "an anime or manga style illustration",
@@ -37,17 +39,27 @@ DEFAULT_CATEGORIES = {
 }
 
 
-def xdg(var: str, fallback: str) -> Path:
-    return Path(os.environ.get(var) or Path.home() / fallback) / PROG
+def app_dir(xdg_var: str, xdg_fallback: str, windows_var: str, windows_fallback: str,
+            environ: Mapping[str, str], platform: str) -> Path:
+    """`$<xdg_var>/shotsearch` when that is set, on every platform. Otherwise Windows' own place
+    (`%<windows_var>%`, else `~/<windows_fallback>`), or `~/<xdg_fallback>` elsewhere."""
+    if environ.get(xdg_var):
+        return Path(environ[xdg_var]) / PROG
+    if platform == "win32":
+        return Path(environ.get(windows_var) or Path.home() / windows_fallback) / PROG
+    return Path.home() / xdg_fallback / PROG
 
 
-def config_dir() -> Path:
-    """Where the default profile's categories.json and config.json live; named profiles are below it."""
-    return xdg("XDG_CONFIG_HOME", ".config")
+def config_dir(environ: Mapping[str, str] = os.environ, platform: str = sys.platform) -> Path:
+    """Where the default profile's categories.json and config.json live; named profiles are below it.
+    On Windows %APPDATA%: settings roam with the user."""
+    return app_dir("XDG_CONFIG_HOME", ".config", "APPDATA", "AppData/Roaming", environ, platform)
 
 
-def data_dir() -> Path:
-    return xdg("XDG_DATA_HOME", ".local/share")
+def data_dir(environ: Mapping[str, str] = os.environ, platform: str = sys.platform) -> Path:
+    """Where the default profile's index lives. On Windows %LOCALAPPDATA%: the index is large and
+    lists this machine's files, so it must not roam."""
+    return app_dir("XDG_DATA_HOME", ".local/share", "LOCALAPPDATA", "AppData/Local", environ, platform)
 
 
 def default_db() -> Path:

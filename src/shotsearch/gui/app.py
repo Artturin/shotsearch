@@ -71,7 +71,7 @@ def run(db_path: Path | None = None, device: str | None = None, argv: list[str] 
     quiet_known_qt_noise()
     app = QApplication(argv if argv is not None else sys.argv[:1])
     app.setApplicationName(APP_NAME)
-    app.setOrganizationName(APP_NAME)   # QSettings: ~/.config/shotsearch/shotsearch.ini
+    app.setOrganizationName(APP_NAME)   # QSettings: ~/.config/shotsearch/shotsearch.ini (%APPDATA% on Windows)
     app.setDesktopFileName(APP_NAME)    # the Wayland app_id, e.g. for sway `for_window` rules
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C in the terminal ends the app

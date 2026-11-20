@@ -1,5 +1,6 @@
 """Profiles: separate indexes with their own, or the default profile's, categories and settings."""
 import json
+from pathlib import Path
 
 import pytest
 from test_core import opts
@@ -18,6 +19,24 @@ from shotsearch.core import (
     list_profiles,
     resolve_profile,
 )
+
+
+def test_locations_follow_xdg_else_the_platform(tmp_path, monkeypatch):
+    from shotsearch.core.config import config_dir, data_dir
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "home")
+    home = tmp_path / "home"
+    xdg = {"XDG_CONFIG_HOME": "/x/config", "XDG_DATA_HOME": "/x/data"}
+    windows = {"APPDATA": str(tmp_path / "Roaming"), "LOCALAPPDATA": str(tmp_path / "Local")}
+    for platform in ("linux", "win32"):  # the XDG variables win everywhere
+        assert config_dir({**xdg, **windows}, platform) == Path("/x/config/shotsearch")
+        assert data_dir({**xdg, **windows}, platform) == Path("/x/data/shotsearch")
+    assert config_dir(windows, "linux") == home / ".config" / "shotsearch"
+    assert data_dir(windows, "linux") == home / ".local" / "share" / "shotsearch"
+    # Windows: settings roam with the user, the index (large, of this machine's files) stays local
+    assert config_dir(windows, "win32") == tmp_path / "Roaming" / "shotsearch"
+    assert data_dir(windows, "win32") == tmp_path / "Local" / "shotsearch"
+    assert config_dir({}, "win32") == home / "AppData" / "Roaming" / "shotsearch"
+    assert data_dir({"XDG_DATA_HOME": ""}, "win32") == home / "AppData" / "Local" / "shotsearch"
 
 
 @pytest.fixture
