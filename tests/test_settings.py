@@ -13,6 +13,7 @@ from shotsearch.core import (
     DEFAULT_MODEL,
     CancelToken,
     CategoriesError,
+    IndexModelChangedError,
     ModelManager,
     ModelMismatchError,
     ModelState,
@@ -293,6 +294,24 @@ def test_reembed_gives_up_for_now_if_images_keep_arriving(app, pics, stubs, tmp_
     other.close()
     report = app.reembed(V2, batch_size=10, jobs=1)  # once things are quiet, the next run finishes
     assert report.applied and report.staged == 5 + count[0] - 1 and embedding_sizes(app) == {10}
+
+
+def test_an_index_run_planned_before_a_reembed_switch_does_not_write_old_vectors_after_it(app, pics, tmp_path):
+    """Another process planned with the old model, then spent minutes loading it while the switch
+    committed: writing its vectors would mix two models, and semantic search would fail."""
+    app.index(opts(pics))
+    other = other_process(app)
+    make_image(tmp_path / "late" / "late.png", "green", (33, 33))
+    plan = other.plan_index(opts(tmp_path / "late"), dry_run=False)
+    assert plan.model == DEFAULT_MODEL
+    assert app.reembed(V2, batch_size=10, jobs=1).applied
+    with pytest.raises(IndexModelChangedError, match=V2):
+        other.apply_index(plan, opts(tmp_path / "late"))
+    other.close()
+    assert app.stats().model == V2 and embedding_sizes(app) == {10}  # one model only
+    app.search(SearchQuery("green", SearchMode.SEMANTIC, limit=2))
+    assert app.index(opts(tmp_path / "late")).analysed == 1  # indexing again picks it up, with V2
+    assert embedding_sizes(app) == {10}
 
 
 def test_reembed_without_embeddings_is_not_needed(app):

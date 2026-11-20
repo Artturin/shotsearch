@@ -36,6 +36,16 @@ class ModelMismatchError(ShotsearchError):
                          "search. Re-embed the index to switch models")
 
 
+class IndexModelChangedError(ShotsearchError):
+    """The index switched embedding model (a re-embed, maybe in another process) after this index
+    run was planned. Its images would get the old model's vectors: index again instead."""
+
+    def __init__(self, planned: str, stored: str):
+        self.planned, self.stored = planned, stored
+        super().__init__(f"the index switched to {stored} while this run was preparing {planned}; "
+                         "the images analysed so far are kept, index again for the rest")
+
+
 class UnknownCategoryError(ShotsearchError):
     def __init__(self, category: str, known: list[str]):
         self.category, self.known = category, known

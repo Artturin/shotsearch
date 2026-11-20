@@ -1,6 +1,7 @@
 """Indexing: compare the disk with the index (the plan), then apply the plan."""
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import os
@@ -9,7 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from shotsearch.core.categories import categories_fingerprint, categories_stale
-from shotsearch.core.db import COPY, UPSERT, ocr_settings_column, set_meta
+from shotsearch.core.db import COPY, UPSERT, has_embeddings, ocr_settings_column, set_meta, stored_model
+from shotsearch.core.errors import IndexModelChangedError
 from shotsearch.core.images import load_image
 from shotsearch.core.models import ModelManager, classify
 from shotsearch.core.settings import ocr_fingerprint
@@ -222,7 +224,7 @@ def apply_plan(con, plan: IndexPlan, opts: IndexOptions, models: ModelManager, c
     emb = models.embedder(plan.model)
     cat_names = list(cats)
     cat_emb = emb.texts(list(cats.values()))
-    with con:
+    with _writing_for(con, plan.model):
         set_meta(con, "embed_model", plan.model)
         if not categories_stale(con, cats):  # else leave the old value so the warning stays
             set_meta(con, "categories", categories_fingerprint(cats))
@@ -231,8 +233,8 @@ def apply_plan(con, plan: IndexPlan, opts: IndexOptions, models: ModelManager, c
         progress(ProgressEvent(Stage.ANALYSE, current=0, total=len(plan.analyse)))
     pool = ThreadPoolExecutor(max_workers=opts.jobs)
     try:
-        _analyse_batches(con, plan.analyse, opts.batch_size, pool, ocr, ocr_settings, emb, cat_emb, cat_names,
-                         report, progress, cancel)
+        _analyse_batches(con, plan.analyse, opts.batch_size, pool, ocr, ocr_settings, plan.model, emb, cat_emb,
+                         cat_names, report, progress, cancel)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
@@ -242,6 +244,24 @@ def apply_plan(con, plan: IndexPlan, opts: IndexOptions, models: ModelManager, c
             if src:
                 con.execute(COPY, (str(it.path), it.size, it.mtime, time.time(), src["id"]))
     return report
+
+
+@contextlib.contextmanager
+def _writing_for(con, model: str):
+    """A write transaction that holds the lock from its start, entered only while the index still uses
+    `model`: a re-embed (maybe in another process) may have switched it since the plan was made, and
+    vectors from two models in one index break search. Raises IndexModelChangedError."""
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        stored = stored_model(con)
+        if stored and stored != model and has_embeddings(con):
+            raise IndexModelChangedError(model, stored)
+        yield
+        con.commit()
+    except BaseException:
+        if con.in_transaction:
+            con.rollback()
+        raise
 
 
 def load_and_ocr(it: Item, ocr, cancel: CancelToken | None = None, ocr_settings: str | None = None):
@@ -282,7 +302,7 @@ def embed_each(emb, images) -> list:
         return out
 
 
-def _analyse_batches(con, items, batch_size, pool, ocr, ocr_settings, emb, cat_emb, cat_names,
+def _analyse_batches(con, items, batch_size, pool, ocr, ocr_settings, model, emb, cat_emb, cat_names,
                      report: IndexReport, progress: ProgressCallback | None, cancel: CancelToken | None):
     import numpy as np
     done = 0
@@ -319,7 +339,7 @@ def _analyse_batches(con, items, batch_size, pool, ocr, ocr_settings, emb, cat_e
                     r["category"], r["category_score"] = cat, score
 
         failed = [r for r in records if r["error"]]
-        with con:
+        with _writing_for(con, model):
             # Same content as a stored analysis that worked (force, redo_ocr, an unreadable network
             # share): keep that rather than replace it with an empty, failed one.
             kept = {r["path"] for r in failed if con.execute(
