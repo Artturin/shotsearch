@@ -187,15 +187,18 @@ class SettingsDialog(QDialog):
         ocr = dict(settings.ocr)
         version, size, lang = (ocr.get(f"Rec.{key}") for key in ("ocr_version", "model_type", "lang_type"))
         chosen = ocr_model_params(version, size, lang) if version and size and lang else None
-        if chosen and all(ocr.get(k) == v for k, v in chosen.items()) and self.ocr_version_combo.findData(version) >= 0:
-            self.ocr_version_combo.setCurrentIndex(self.ocr_version_combo.findData(version))
+        row = self.ocr_version_combo.findData(version)
+        matched = bool(chosen) and all(ocr.get(k) == v for k, v in chosen.items()) and row >= 0
+        # nothing chosen, or a combination the lists do not offer: no model, keep it all as written
+        self.ocr_version_combo.setCurrentIndex(row if matched else 0)
+        # Refill the size and language lists even if the version row didn't change (no signal then),
+        # before picking from them: refilling afterwards would reset the size to the first one.
+        self.on_ocr_version_changed(self.ocr_version_combo.currentIndex())
+        if matched:
             self.ocr_size_combo.setCurrentIndex(max(self.ocr_size_combo.findData(size), 0))
             self.ocr_lang_combo.setCurrentIndex(max(self.ocr_lang_combo.findData(lang), 0))
             ocr = {k: v for k, v in ocr.items() if k not in chosen}
-        else:  # nothing chosen, or a combination the lists do not offer: keep it all as written
-            self.ocr_version_combo.setCurrentIndex(0)
         self.ocr_extra_edit.setText(json.dumps(ocr, ensure_ascii=False) if ocr else "")
-        self.on_ocr_version_changed(self.ocr_version_combo.currentIndex())
 
     def settings(self) -> Settings:
         """The form's contents. Raises ValueError with a message for the user if they are unusable."""

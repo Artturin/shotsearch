@@ -23,6 +23,7 @@ from shotsearch.core import (
     Settings,
     ShotSearch,
     Stage,
+    available_ocr_models,
     create_profile,
     list_profiles,
     ocr_model_params,
@@ -590,6 +591,16 @@ def test_settings_dialog_form_round_trip(qtbot, indexed_window, app):
     assert dialog.ocr_extra_edit.text() == '{"Global.max_side_len": 4000}'
     assert dialog.ocr_size_combo.isEnabled() and dialog.ocr_lang_combo.isEnabled()
     assert dialog.settings() == Settings(V2, "cpu", ocr)
+
+    # every offered model shows as written, not just the first size in its version's list
+    for choice in available_ocr_models():
+        lang = choice.langs[0]
+        chosen = ocr_model_params(choice.version, choice.model_type, lang)
+        dialog.set_settings(Settings(V2, "cpu", chosen))
+        assert (dialog.ocr_version_combo.currentData(), dialog.ocr_size_combo.currentData(),
+                dialog.ocr_lang_combo.currentData()) == (choice.version, choice.model_type, lang)
+        assert dialog.settings() == Settings(V2, "cpu", chosen)
+    dialog.set_settings(Settings(V2, "cpu", ocr))
 
     # the lists follow the version: PP-OCRv6 has other sizes; a language is kept if the size has it
     dialog.ocr_version_combo.setCurrentIndex(dialog.ocr_version_combo.findData("PP-OCRv6"))
