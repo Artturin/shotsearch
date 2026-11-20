@@ -86,7 +86,12 @@ def iter_images(roots: list[Path], exts):
 
 
 def under(path: str, roots: list[Path]) -> bool:
-    return any(path == str(r) or path.startswith(str(r) + os.sep) for r in roots)
+    """`path` is one of `roots` or inside one. A filesystem root ("/", "C:\\") ends in a separator already."""
+    for r in roots:
+        root = str(r)
+        if path == root or path.startswith(root if root.endswith(os.sep) else root + os.sep):
+            return True
+    return False
 
 
 def _nearest_existing_dir(path: str) -> str:

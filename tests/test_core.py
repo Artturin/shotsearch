@@ -260,6 +260,14 @@ def test_prune(app, pics, tmp_path):
     assert app.stats().total == 4 and app.prune().missing == []
 
 
+def test_prune_under_the_root_of_a_drive(app, pics):
+    """A filesystem root ("/", "C:\\") already ends in a separator: entries below it are under it."""
+    app.index(opts(pics))
+    (pics / "green.png").unlink()
+    root = Path(pics.anchor)
+    assert [Path(p).name for _, p in app.prune([root], dry_run=True).missing] == ["green.png"]
+
+
 def test_symlinked_files_can_be_looked_up(app, pics, tmp_path, monkeypatch):
     """The index keeps a symlinked file under the link's path; looking it up must not resolve it away."""
     from shotsearch.common.overview import lookup
