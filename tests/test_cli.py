@@ -275,3 +275,33 @@ def test_index_and_prune_keep_entries_of_an_empty_folder(run, tmp_path):
     assert "images     3 " in run("stats")[1]
     assert run("index", "--remove-unreachable", mount)[0] == 0
     assert "images     0 " in run("stats")[1]
+
+
+def _cells(text: str) -> int:
+    import unicodedata
+    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+               for c in text)
+
+
+@pytest.fixture
+def tty_progress(capsys, monkeypatch):
+    """A pretend 40-column terminal; returns a function giving the progress lines drawn (set
+    `Progress.tty`: capsys replaces sys.stderr after fixtures are set up)."""
+    from shotsearch.cli import render
+    monkeypatch.setattr(render.shutil, "get_terminal_size", lambda fallback: __import__("os").terminal_size((40, 20)))
+    return lambda: capsys.readouterr().err.split("\r")[1:]
+
+
+def test_the_progress_line_fits_the_terminal_with_wide_characters(tty_progress):
+    """Wider than the terminal, the line wraps, and each \\r redraws only its last row: a stale row
+    piles up on every step. CJK characters take two cells each."""
+    from shotsearch.cli.render import Progress
+    p = Progress(3, "analysing")
+    p.tty = True
+    for name in ("/pics/スクリーンショット・東京タワーの写真.png", "/pics/짧은.png", "/pics/plain-name-that-is-long.png"):
+        p.step(name)
+    lines = tty_progress()
+    assert len(lines) == 3
+    for line in lines:
+        assert _cells(line) == 39, line  # one short of the edge, padded over the previous line
+    assert lines[1].startswith("analysing 2/3") and "/pics/짧은" in lines[1]

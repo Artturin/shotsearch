@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 from shotsearch.core import PROG, IndexPlan
@@ -52,6 +53,25 @@ class Style:
         self.r = "\033[0m" if on else ""
 
 
+def cells(ch: str) -> int:
+    """Terminal cells one character takes: 2 for wide (CJK) ones, 0 for combining marks."""
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+
+
+def fit(text: str, width: int) -> str:
+    """`text` cut and padded to exactly `width` terminal cells (no control characters in it)."""
+    out, used = [], 0
+    for ch in text:
+        n = cells(ch)
+        if used + n > width:
+            break
+        out.append(ch)
+        used += n
+    return "".join(out) + " " * (width - used)
+
+
 class Progress:
     def __init__(self, total: int, label: str):
         self.total, self.label, self.n = total, label, 0
@@ -62,9 +82,9 @@ class Progress:
         self.n += 1
         if self.tty:
             rate = self.n / max(time.monotonic() - self.start, 1e-6)
-            line = f"\r{self.label} {self.n}/{self.total} ({rate:.1f}/s) {tilde(what)}"
+            line = f"{self.label} {self.n}/{self.total} ({rate:.1f}/s) {tilde(what)}"
             cols = shutil.get_terminal_size((100, 20)).columns
-            print(line[: cols - 1].ljust(cols - 1), end="", file=sys.stderr, flush=True)
+            print("\r" + fit(line, cols - 1), end="", file=sys.stderr, flush=True)
         elif self.n % 100 == 0 or self.n == self.total:
             print(f"{self.label} {self.n}/{self.total}", file=sys.stderr)
 
