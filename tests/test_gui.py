@@ -1169,6 +1169,25 @@ def test_the_wheel_ships_the_wayland_and_xcb_platform_plugins():
     assert "libqxcb.so" in found
 
 
+def test_the_startup_error_shows_its_message_as_plain_text(qtbot):
+    """The message can quote config.json's keys or a profile name: "<b>db</b>" must show as it is."""
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from shotsearch.gui.app import show_startup_error
+
+    seen = {}
+
+    def look_and_close():
+        box = QApplication.activeModalWidget()
+        assert isinstance(box, QMessageBox)
+        seen["format"], seen["text"] = box.textFormat(), box.text()
+        box.close()
+
+    QTimer.singleShot(0, look_and_close)
+    show_startup_error("unknown setting(s): <b>db</b>")
+    assert seen == {"format": Qt.TextFormat.PlainText, "text": "unknown setting(s): <b>db</b>"}
+
+
 def test_only_the_wayland_text_input_warnings_are_filtered():
     quiet_known_qt_noise()
     # PySide6's stub asks for bytes, but at run time only a str is accepted

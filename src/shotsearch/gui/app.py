@@ -6,7 +6,7 @@ import signal
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QLoggingCategory, QSettings
+from PySide6.QtCore import QLoggingCategory, QSettings, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from shotsearch.core import ModelManager, ShotSearch, ShotsearchError, list_profiles, resolve_profile
@@ -56,6 +56,14 @@ def profile_opener(models: ModelManager, device: str | None = None):
     return open_profile
 
 
+def show_startup_error(message: str):
+    """Before there is a window: a profile or config.json that cannot be opened. As plain text: the
+    message can quote config.json's keys or a profile name, which Qt would take for rich text."""
+    box = QMessageBox(QMessageBox.Icon.Critical, APP_NAME, message)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.exec()
+
+
 def run(db_path: Path | None = None, device: str | None = None, argv: list[str] | None = None,
         profile: str | None = None) -> int:
     """`device` overrides config.json, `db_path` the profile's index, for this run."""
@@ -73,7 +81,7 @@ def run(db_path: Path | None = None, device: str | None = None, argv: list[str] 
     try:
         core = open_profile(starting_profile(profile, QSettings()), db_path)
     except ShotsearchError as e:  # an unknown profile, or a config.json that cannot be read
-        QMessageBox.critical(None, APP_NAME, str(e))
+        show_startup_error(str(e))
         return 1
     window = MainWindow(core, open_profile=open_profile)
     window.show()
