@@ -318,10 +318,16 @@ def _analyse_batches(con, items, batch_size, pool, ocr, ocr_settings, emb, cat_e
                     r["embedding"] = vec.astype(np.float32).tobytes()
                     r["category"], r["category_score"] = cat, score
 
+        failed = [r for r in records if r["error"]]
         with con:
-            con.executemany(UPSERT, records)
-        report.analysed += len(records)
-        report.errors += sum(1 for r in records if r["error"])
+            # Same content as a stored analysis that worked (force, redo_ocr, an unreadable network
+            # share): keep that rather than replace it with an empty, failed one.
+            kept = {r["path"] for r in failed if con.execute(
+                "SELECT 1 FROM files WHERE path=? AND hash=? AND error IS NULL", (r["path"], r["hash"])).fetchone()}
+            con.executemany(UPSERT, [r for r in records if r["path"] not in kept])
+        report.analysed += len(records) - len(kept)
+        report.errors += len(failed) - len(kept)
+        report.kept += len(kept)
 
 
 def find_missing(con, roots: list[Path] | None) -> list[tuple[int, str]]:

@@ -156,6 +156,38 @@ def test_unreadable_image_is_recorded_and_retried(app, pics):
     assert app.stats().errors == 0
 
 
+@pytest.mark.parametrize("how", ["force", "redo_ocr"])
+def test_a_failed_reanalysis_keeps_the_stored_analysis(app, pics, monkeypatch, how):
+    # e.g. a network share that drops during `--redo-ocr`: the file is the same, it just can't be read now
+    app.index(opts(pics))
+    before = app.get_image(pics / "green.png")
+    from shotsearch.core import indexer
+    original = indexer.load_image
+
+    def flaky(path):
+        if path.name == "green.png":
+            raise OSError("Host is down")
+        return original(path)
+    monkeypatch.setattr(indexer, "load_image", flaky)
+    kw = {"force": True} if how == "force" else {"redo_ocr": True, "ocr_params": {"Global.max_side_len": 999}}
+    report = app.index(opts(pics, **kw))
+    after = app.get_image(pics / "green.png")
+    assert (after.ocr_text, after.category, after.error) == (before.ocr_text, before.category, None)
+    con = app.db.reader()
+    assert con.execute("SELECT embedding IS NOT NULL FROM files WHERE path=?", (str(pics / "green.png"),)).fetchone()[0]
+    assert (report.analysed, report.errors, report.kept) == (4, 0, 1)
+
+
+def test_changed_content_that_cannot_be_read_is_recorded_as_an_error(app, pics, monkeypatch):
+    app.index(opts(pics))
+    make_image(pics / "green.png", "green", (12, 12))  # new content: the stored analysis no longer fits
+    from shotsearch.core import indexer
+    monkeypatch.setattr(indexer, "load_image", lambda path: (_ for _ in ()).throw(OSError("Host is down")))
+    report = app.index(opts(pics))
+    assert (report.errors, report.kept) == (1, 0)
+    assert app.get_image(pics / "green.png").error == "OSError: Host is down"
+
+
 def test_a_file_name_that_is_not_utf8_is_skipped_with_a_warning(app, pics):
     # Linux allows any bytes in a name; SQLite text must be UTF-8, so the path can't be stored.
     import os

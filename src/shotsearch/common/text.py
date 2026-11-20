@@ -105,6 +105,8 @@ def summarize_index(report: IndexReport, keep_missing: bool) -> str:
         head = f"Done. Analysed {report.analysed} image(s)."
     if report.errors:
         lines.append(f"{report.errors} image(s) failed; tick “Retry failed” to try them again.")
+    if report.kept:
+        lines.append(f"{report.kept} image(s) could not be analysed again and keep their earlier analysis.")
     lines += plan.warnings
     return "\n".join([head, *lines])
 

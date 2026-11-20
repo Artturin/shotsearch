@@ -156,6 +156,8 @@ def cmd_index(app: ShotSearch, args):
     progress.done()
     if report.errors:
         warn(f"{report.errors} image(s) failed; see `{PROG} stats --errors`, retry with --retry-errors")
+    if report.kept:
+        warn(f"{report.kept} image(s) could not be analysed again and keep their earlier analysis")
     return 0
 
 

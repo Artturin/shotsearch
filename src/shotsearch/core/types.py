@@ -211,6 +211,7 @@ class IndexReport:
     dry_run: bool = False
     analysed: int = 0              # images whose analysis was committed
     errors: int = 0                # of those, how many failed (stored with their error)
+    kept: int = 0                  # re-analysed but failed, same content: the stored analysis is kept
     cancelled: bool = False
 
 
