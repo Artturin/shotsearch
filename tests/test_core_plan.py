@@ -122,6 +122,39 @@ def test_reads_work_while_another_thread_holds_a_write_transaction(tmp_path, con
     database.close_all()
 
 
+def test_a_writer_waiting_to_migrate_does_not_hold_up_another_threads_reads(tmp_path, con, monkeypatch):
+    """The first read-write open of an old index migrates it, which waits up to the busy timeout for
+    another process's write. Readers (the UI thread's stats and searches) must not wait with it."""
+    add_row(con, write(tmp_path / "a.png"), ocr_text="hello")
+    with con:
+        con.execute("DELETE FROM meta WHERE key = 'generation'")  # as an index from before the migration
+    database = coredb.Database(tmp_path / "index.db")
+    connecting = threading.Event()
+    real_connect = coredb.connect
+
+    def connect(path, readonly=False):
+        if not readonly:
+            connecting.set()
+        return real_connect(path, readonly)
+    monkeypatch.setattr(coredb, "connect", connect)
+
+    con.execute("BEGIN IMMEDIATE")  # another process is writing
+    release = threading.Timer(3, con.rollback)
+    release.start()
+    writer = threading.Thread(target=database.writer)
+    writer.start()
+    try:
+        assert connecting.wait(2)
+        time.sleep(0.2)  # well inside the migration's wait for the write lock
+        start = time.monotonic()
+        assert database.reader().execute("SELECT ocr_text FROM files").fetchone()[0] == "hello"
+        assert time.monotonic() - start < 1
+    finally:
+        release.join()
+        writer.join()
+        database.close_all()
+
+
 # --------------------------------------------------------------------------- #
 # planning
 # --------------------------------------------------------------------------- #

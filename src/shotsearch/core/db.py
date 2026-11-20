@@ -192,9 +192,14 @@ class Database:
         key = (threading.get_ident(), "rw")
         with self._lock:
             con = self._connections.get(key)
-            if con is None:
-                con = self._connections[key] = connect(self.path)
-            return con
+        if con is None:
+            # Not under the lock, which every thread's reader() takes: the first open of an old
+            # index migrates it, waiting up to the busy timeout for another process's write. Only
+            # this thread adds this thread's connection, so nothing else can add it meanwhile.
+            con = connect(self.path)
+            with self._lock:
+                self._connections[key] = con
+        return con
 
     def connection(self, readonly: bool) -> sqlite3.Connection:
         return self.reader() if readonly else self.writer()
