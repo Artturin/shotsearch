@@ -854,6 +854,24 @@ def test_load_image_flattens_transparency_onto_white(tmp_path):
     assert out.getpixel((3, 3)) == (255, 255, 255)
 
 
+@pytest.mark.filterwarnings("ignore::PIL.Image.DecompressionBombWarning")  # Pillow's, from inside Image.open
+def test_images_over_the_pixel_limit_are_refused_before_decoding(tmp_path, monkeypatch, app):
+    """Pillow only warns up to twice its limit: a 95 kB PNG then decodes to gigabytes. The limit is a
+    hard one. (Scaled down here: 20x20 is over a limit of 300, and under twice it.)"""
+    from shotsearch.core import images
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", Image.MAX_IMAGE_PIXELS)  # restored afterwards
+    monkeypatch.setattr(images, "MAX_IMAGE_PIXELS", 300)
+    make_image(tmp_path / "pics" / "big.png", size=(20, 20))
+    make_image(tmp_path / "pics" / "small.png", size=(10, 10))
+    for load in (load_image, lambda p: load_thumbnail(p, (8, 8))):
+        with pytest.raises(Image.DecompressionBombError, match="400 pixels"):
+            load(tmp_path / "pics" / "big.png")
+    report = app.index(opts(tmp_path / "pics"))
+    assert (report.analysed, report.errors) == (2, 1)
+    assert "DecompressionBombError" in app.get_image(tmp_path / "pics" / "big.png").error
+    assert app.get_image(tmp_path / "pics" / "small.png").error is None
+
+
 def test_load_image_opaque_is_untouched(tmp_path):
     Image.new("RGB", (2, 2), (10, 20, 30)).save(tmp_path / "o.png")
     assert load_image(tmp_path / "o.png").getpixel((1, 1)) == (10, 20, 30)
