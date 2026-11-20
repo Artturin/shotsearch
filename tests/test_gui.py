@@ -853,6 +853,35 @@ def test_profile_menu_switches_the_window_to_another_index(qtbot, profile_window
     assert w.statusBar().currentMessage() == "no profile 'nope'; there is: default, work"
 
 
+def test_an_apply_queued_behind_a_write_still_happens_after_a_profile_switch(qtbot, profile_window, tmp_path):
+    """It was dropped with the reads: config.json was never written. Now it runs, but its result is
+    for the profile the window left, so the window must not act on it (it reopened the new profile)."""
+    from shotsearch.gui.workers import Task
+
+    w = profile_window
+    default_core = w.core
+    release = threading.Event()
+    w.runner.submit(Task(0, lambda: release.wait(5)), w.runner.write_pool)  # e.g. an index run finishing
+
+    def apply_and_close():  # runs inside the window's dialog's exec()
+        dialog = w._settings_dialog
+        dialog.db_edit.setText(str(tmp_path / "elsewhere.db"))
+        qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)  # queued behind it
+        dialog.reject()
+
+    QTimer.singleShot(0, apply_and_close)
+    w.settings_action.trigger()
+    assert w.switch_profile("work")
+    work_core = w.core
+    applied = []
+    w._settings_dialog.applied.connect(applied.append)
+    release.set()
+    qtbot.waitUntil(lambda: w.runner.active_count == 0, timeout=WAIT)
+    qtbot.wait(50)
+    assert json.loads(default_core.settings_path.read_text())["db"] == str(tmp_path / "elsewhere.db")
+    assert applied == [] and w.core is work_core  # the window stayed as it was
+
+
 def test_switching_profile_cancels_running_work_without_waiting(qtbot, profile_window, stubs, tmp_path):
     w = profile_window
     folder = tmp_path / "shots"
@@ -928,19 +957,20 @@ def test_switching_profile_does_not_wait_for_a_model_load(qtbot, profile_window,
     search(qtbot, w, "red", SearchMode.SEMANTIC, expect=0)  # the loaded model serves the new profile
 
 
-def test_task_runner_retire_drops_queued_tasks_and_reports_when_running_ones_end(qtbot):
+def test_task_runner_retire_drops_queued_reads_and_reports_when_running_ones_end(qtbot):
     from shotsearch.gui.workers import Task, TaskRunner
 
     runner = TaskRunner()
+    runner.read_pool.setMaxThreadCount(1)
     release, ran, done = threading.Event(), [], []
 
     def blocking():
         release.wait(5)
         ran.append("running")
 
-    runner.submit(Task(1, blocking), runner.write_pool)
-    runner.submit(Task(2, lambda: ran.append("queued")), runner.write_pool)  # one thread: it waits
-    qtbot.waitUntil(lambda: runner.write_pool.activeThreadCount() == 1, timeout=WAIT)
+    runner.submit(Task(1, blocking), runner.read_pool)
+    runner.submit(Task(2, lambda: ran.append("queued")), runner.read_pool)  # one thread: it waits
+    qtbot.waitUntil(lambda: runner.read_pool.activeThreadCount() == 1, timeout=WAIT)
     runner.retire(lambda: done.append(1))
     assert runner.active_count == 1 and not done  # the queued one is gone; the running one goes on
     release.set()
@@ -950,6 +980,38 @@ def test_task_runner_retire_drops_queued_tasks_and_reports_when_running_ones_end
     runner.retire(lambda: done.append(2))  # nothing running: at once
     assert done == [1, 2]
     runner.shutdown()
+
+
+def test_task_runner_retire_still_runs_queued_writes_before_reporting(qtbot):
+    """A write queued behind an index run (an Apply in a dialog) was dropped by a profile switch:
+    categories.json or config.json was silently never written, though closing a dialog doesn't
+    undo an apply. Writes the user asked for still happen; long ones are cancelled by their callers."""
+    from shotsearch.gui.workers import Task, TaskRunner
+
+    runner = TaskRunner()
+    release, ran, done = threading.Event(), [], []
+    runner.submit(Task(1, lambda: (release.wait(5), ran.append("running"))), runner.write_pool)
+    runner.submit(Task(2, lambda: ran.append("queued")), runner.write_pool)
+    qtbot.waitUntil(lambda: runner.write_pool.activeThreadCount() == 1, timeout=WAIT)
+    runner.retire(lambda: done.append(1))
+    assert runner.active_count == 2 and not done
+    release.set()
+    qtbot.waitUntil(lambda: done == [1], timeout=WAIT)
+    assert ran == ["running", "queued"]
+    runner.shutdown()
+
+
+def test_task_runner_shutdown_still_runs_queued_writes(qtbot):
+    from shotsearch.gui.workers import Task, TaskRunner
+
+    runner = TaskRunner()
+    release, ran = threading.Event(), []
+    runner.submit(Task(1, lambda: (release.wait(5), ran.append("running"))), runner.write_pool)
+    runner.submit(Task(2, lambda: ran.append("queued")), runner.write_pool)
+    qtbot.waitUntil(lambda: runner.write_pool.activeThreadCount() == 1, timeout=WAIT)
+    threading.Timer(0.1, release.set).start()
+    assert runner.shutdown()
+    assert ran == ["running", "queued"] and runner.active_count == 0
 
 
 def test_new_profile_from_the_menu(qtbot, profile_window, monkeypatch):

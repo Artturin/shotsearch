@@ -58,6 +58,7 @@ class SettingsDialog(QDialog):
         # The applies still running, by request: a late result of an earlier one must not drop the
         # token of the one running now, and closing the window cancels them all.
         self._cancels: dict[int, CancelToken] = {}
+        self._apply_cores: dict[int, ShotSearch] = {}  # the index each running apply is for
         self._ocr_choices: list[OcrModelChoice] = available_ocr_models()
         self.setWindowTitle("Settings")
         self.resize(720, 660)
@@ -322,6 +323,7 @@ class SettingsDialog(QDialog):
         if self._start(functools.partial(apply_settings, cancel=cancel), self._runner.write_pool, self.on_applied,
                        "Saving the settings…", with_progress=True):
             self._cancels[self._request] = cancel
+            self._apply_cores[self._request] = self._core
 
     @Slot()
     def on_cancel_clicked(self):
@@ -356,7 +358,10 @@ class SettingsDialog(QDialog):
     @Slot(int, object)
     def on_applied(self, request: int, outcome: SettingsOutcome):
         self._cancels.pop(request, None)
-        self.applied.emit(outcome)  # the file was written, whether or not this dialog is still open
+        # the file was written, whether or not this dialog is still open; but an apply queued behind another write can end after the window
+        # switched profile: then it is for an index the window no longer shows, and must not act on it
+        if self._apply_cores.pop(request, None) is self._core:
+            self.applied.emit(outcome)
         if request != self._request:
             return
         self._set_busy(False)
@@ -368,6 +373,7 @@ class SettingsDialog(QDialog):
     @Slot(int, object)
     def on_task_failed(self, request: int, error: Exception):
         self._cancels.pop(request, None)
+        self._apply_cores.pop(request, None)
         if request != self._request:
             return
         self._set_busy(False)

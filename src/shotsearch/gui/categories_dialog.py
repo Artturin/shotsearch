@@ -44,6 +44,7 @@ class CategoriesDialog(QDialog):
         # The applies still running, by request: a late result of an earlier one must not drop the
         # token of the one running now, and closing the window cancels them all.
         self._cancels: dict[int, CancelToken] = {}
+        self._apply_cores: dict[int, ShotSearch] = {}  # the index each running apply is for
         self.setWindowTitle("Categories")
         self.resize(720, 560)
 
@@ -177,6 +178,7 @@ class CategoriesDialog(QDialog):
         if self._start(functools.partial(apply_categories, cancel=cancel), self._runner.write_pool,
                        self.on_applied, "Writing categories and re-labelling images…"):
             self._cancels[self._request] = cancel
+            self._apply_cores[self._request] = self._core
 
     @Slot(int, object)
     def on_preview_ready(self, request: int, outcome: CategoriesOutcome):
@@ -188,7 +190,10 @@ class CategoriesDialog(QDialog):
     @Slot(int, object)
     def on_applied(self, request: int, outcome: CategoriesOutcome):
         self._cancels.pop(request, None)
-        self.applied.emit(outcome)  # the file and index did change, whether or not this dialog still cares
+        # the file and index did change, whether or not this dialog still cares; but an apply queued behind another write can end after the window
+        # switched profile: then it is for an index the window no longer shows, and must not act on it
+        if self._apply_cores.pop(request, None) is self._core:
+            self.applied.emit(outcome)
         if request != self._request:
             return
         self._set_busy(False)
@@ -197,6 +202,7 @@ class CategoriesDialog(QDialog):
     @Slot(int, object)
     def on_task_failed(self, request: int, error: Exception):
         self._cancels.pop(request, None)
+        self._apply_cores.pop(request, None)
         if request != self._request:
             return
         self._set_busy(False)

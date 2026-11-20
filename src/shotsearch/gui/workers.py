@@ -106,14 +106,19 @@ class TaskRunner(QObject):
 
     def retire(self, on_done: Callable[[], None] | None = None):
         """Everything submitted so far is for an index the window no longer uses (it switched
-        profile). Drop what has not started, and call `on_done` on this thread once what is running
-        has finished, e.g. to close that index. Does not wait: a model load cannot be cancelled and
-        takes seconds, minutes when it is downloaded. Cancel long operations first. Results that
-        arrive meanwhile are the callers' to drop (by request id). The write pool's single thread
-        still runs writes one at a time: new ones queue behind a write that is finishing."""
+        profile). Drop the reads that have not started, and call `on_done` on this thread once the
+        rest has finished, e.g. to close that index. Does not wait: a model load cannot be cancelled
+        and takes seconds, minutes when it is downloaded. Cancel long operations first. Results that
+        arrive meanwhile are the callers' to drop (by request id).
+
+        Queued writes still run: one is something the user asked for (an Apply in a dialog, which
+        closing the dialog doesn't undo), and dropping it lost the change without a word. Cancelled
+        first, an index run or a re-embed returns at once. The write pool's single thread still runs
+        writes one at a time: new ones queue behind these."""
         running = set()
         for key, task in list(self._active.items()):
-            if task.pool is not None and task.pool.tryTake(task):  # not started: it never runs
+            if task.pool is not self.write_pool and task.pool is not None and task.pool.tryTake(task):
+                # a read that has not started: it never runs
                 del self._active[key]
             else:
                 running.add(key)
@@ -124,13 +129,14 @@ class TaskRunner(QObject):
             self._retiring.append((running, on_done))
 
     def shutdown(self, timeout_ms: int = -1) -> bool:
-        """Drop queued tasks and wait for the running ones. Cancel long operations first.
+        """Drop queued reads and wait for the rest, queued writes included (see `retire`).
+        Cancel long operations first.
 
         Returns False if a pool was still busy after `timeout_ms` (-1: wait as long as it takes).
         """
         self._closed = True
         self._retiring.clear()  # the caller closes what is left
-        for pool in self.pools:
+        for pool in (self.read_pool, self.thumb_pool):
             pool.clear()
         drained = True
         for pool in self.pools:  # every pool, also after one of them timed out
