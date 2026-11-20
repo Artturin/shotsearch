@@ -121,6 +121,13 @@ def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo
         if cancel:
             cancel.raise_if_cancelled()
         key = str(p)
+        if not key.isascii():
+            try:
+                key.encode()
+            except UnicodeEncodeError:  # bytes that aren't UTF-8 in the name: SQLite can't store it
+                shown = os.fsencode(key).decode(errors="backslashreplace")
+                plan.warnings.append(f"{shown}: skipped, the file name is not valid UTF-8")
+                continue
         if progress and n % SCAN_REPORT_EVERY == 0:
             progress(ProgressEvent(Stage.SCAN, current=n, path=key))
         try:

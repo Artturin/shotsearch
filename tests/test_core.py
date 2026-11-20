@@ -156,6 +156,18 @@ def test_unreadable_image_is_recorded_and_retried(app, pics):
     assert app.stats().errors == 0
 
 
+def test_a_file_name_that_is_not_utf8_is_skipped_with_a_warning(app, pics):
+    # Linux allows any bytes in a name; SQLite text must be UTF-8, so the path can't be stored.
+    import os
+    bad = Path(os.fsdecode(os.fsencode(pics) + b"/bad\xff.png"))
+    make_image(bad, "red", (11, 11))
+    report = app.index(opts(pics))
+    assert (report.analysed, report.errors) == (5, 0)  # the other images are still indexed
+    assert len(report.plan.warnings) == 1 and "bad\\xff.png" in report.plan.warnings[0]
+    report.plan.warnings[0].encode()  # printable: no lone surrogates
+    assert app.index(opts(pics)).analysed == 0
+
+
 def test_no_ocr_then_force(app, pics, stubs):
     app.index(opts(pics, no_ocr=True))
     assert stubs.ocr.calls == 0 and app.stats().with_text == 0
