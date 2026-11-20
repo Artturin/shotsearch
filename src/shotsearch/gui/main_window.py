@@ -195,6 +195,7 @@ class MainWindow(QMainWindow):
         try:
             self.search_bar.set_mode(SearchMode(s.value("search/mode", SearchMode.HYBRID.value)))
             self.search_bar.limit_spin.setValue(int(str(s.value("search/limit", self.search_bar.limit_spin.value()))))
+            self.search_bar.whole_words_check.setChecked(str(s.value("search/wholeWords", "false")).lower() == "true")
         except (TypeError, ValueError):
             pass  # a settings file from somewhere else: keep the defaults
 
@@ -221,6 +222,7 @@ class MainWindow(QMainWindow):
         s.setValue("profile/last", self._core.profile.label)
         s.setValue("search/mode", self.search_bar.mode().value)
         s.setValue("search/limit", self.search_bar.limit_spin.value())
+        s.setValue("search/wholeWords", self.search_bar.whole_words_check.isChecked())
         s.sync()
 
     # -- profiles ------------------------------------------------------------- #

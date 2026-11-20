@@ -202,8 +202,9 @@ uv sync --extra gui
 ss gui                      # same --db / SHOTSEARCH_DB as the CLI
 ```
 
-- Search field (Enter searches), mode (hybrid, text, description), category
-  filter and result limit; results as a thumbnail grid; a detail pane with a
+- Search field (Enter searches), mode (hybrid, text, description), "Whole
+  words" (see `-w` above), category filter and result limit; results as a
+  thumbnail grid; a detail pane with a
   larger preview, the OCR text, and buttons to copy the path or text and to open
   the folder in the file manager. Double-click opens the image.
 - `Ctrl+F` focuses the search field, `Ctrl+I` opens the index panel, `Ctrl+C`
@@ -217,7 +218,7 @@ ss gui                      # same --db / SHOTSEARCH_DB as the CLI
 - File > Settings: embedding model, device and OCR model (see Configuration).
 - SigLIP is loaded on the first hybrid or description search and stays loaded;
   the status bar shows its state (not loaded, loading, ready) and the index size.
-- Window size, splitter positions, search mode and recent folders are kept in
+- Window size, splitter positions, search mode, whole words and recent folders are kept in
   `~/.config/shotsearch/shotsearch.ini`.
 
 It runs natively on Wayland: with `WAYLAND_DISPLAY` set it asks Qt for

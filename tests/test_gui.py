@@ -124,6 +124,22 @@ def test_search_button_mode_category_and_limit(qtbot, indexed_window):
     assert w.search_bar.query() == SearchQuery("red", SearchMode.SEMANTIC, "bluish", 2)
 
 
+def test_whole_words_searches_again_and_is_off_for_description_search(qtbot, indexed_window):
+    w = indexed_window
+    box = w.search_bar.whole_words_check
+    assert not box.isChecked()
+    search(qtbot, w, "pict", SearchMode.TEXT, expect=5)  # inside "picture"
+    with qtbot.waitSignal(w.results_model.modelReset, timeout=WAIT):
+        qtbot.mouseClick(box, Qt.MouseButton.LeftButton)  # searches at once
+    assert box.isChecked() and w.results_model.rowCount() == 0
+    assert w.search_bar.query() == SearchQuery("pict", SearchMode.TEXT, limit=w.search_bar.limit_spin.value(),
+                                             whole_words=True)
+    w.search_bar.set_mode(SearchMode.SEMANTIC)
+    assert not box.isEnabled()  # description search has no text to match
+    w.search_bar.set_mode(SearchMode.HYBRID)
+    assert box.isEnabled()
+
+
 def test_empty_query_and_no_matches_are_explained_in_the_status_bar(qtbot, indexed_window):
     w = indexed_window
     qtbot.keyClick(w.search_bar.query_edit, Qt.Key.Key_Return)
@@ -427,15 +443,16 @@ def test_close_cancels_workers_and_drains_the_pools(qtbot, window, app, stubs, t
 def test_settings_are_saved_and_restored(qtbot, app, pics, settings, tmp_path):
     first = MainWindow(app, settings)
     qtbot.addWidget(first)
-    first.resize(784, 640)  # within the offscreen platform's 800x800 screen
+    first.resize(784, 640)  # within the offscreen platform's 800x800 screen; the window's minimum width wins
     first.show()
     qtbot.waitExposed(first)
     first.splitter.setSizes([700, 300])
     first.search_bar.set_mode(SearchMode.TEXT)
     first.search_bar.limit_spin.setValue(123)
+    first.search_bar.whole_words_check.setChecked(True)
     first.index_panel.set_recent_folders([str(pics), str(tmp_path)])
     first.index_action.trigger()
-    sizes = first.splitter.sizes()
+    sizes, size = first.splitter.sizes(), first.size()
     first.close()
 
     assert settings.contains("window/geometry") and settings.contains("window/splitter")
@@ -443,9 +460,10 @@ def test_settings_are_saved_and_restored(qtbot, app, pics, settings, tmp_path):
     qtbot.addWidget(second)
     second.show()
     qtbot.waitExposed(second)
-    assert second.size() == QSize(784, 640)
+    assert second.size() == size and size.height() == 640
     assert second.splitter.sizes() == sizes
     assert second.search_bar.mode() is SearchMode.TEXT and second.search_bar.limit_spin.value() == 123
+    assert second.search_bar.whole_words_check.isChecked()
     assert second.index_panel.recent_folders() == [str(pics), str(tmp_path)]
     assert second.index_panel.folder() == str(pics)
     assert second.index_dock.isVisible()  # the dock was open when the first window closed
