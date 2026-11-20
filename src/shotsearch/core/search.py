@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import contextlib
+import enum
+import re
 import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -15,26 +17,74 @@ if TYPE_CHECKING:
     import numpy as np
 
 
-def fts_expr(query: str) -> str:
-    # trigram tokenizer: terms shorter than 3 chars can't use the index
-    terms = [t for t in query.split() if len(t) >= 3]
+class Match(enum.IntEnum):
+    """Where a text hit has the words of the query. A hit is as good as its worst word."""
+    INSIDE = 0      # inside a word: "cat" in "notification"
+    WORD_START = 1  # at the start of a word: "cat" in "catch"
+    WORD = 2        # as a whole word
+
+
+def fts_expr(terms: list[str]) -> str:
     return " ".join('"' + t.replace('"', '""') + '"' for t in terms)
 
 
-def text_search(con, query, limit, category):
+def _word_patterns(term: str) -> tuple[re.Pattern, re.Pattern]:
+    """`term` at the start of a word, and as a whole word. An end of the term that is not a word
+    character (".nix", "c++") needs no word boundary there."""
+    left = r"(?<!\w)" if re.match(r"\w", term) else ""
+    right = r"(?!\w)" if re.match(r"\w", term[-1]) else ""
+    return re.compile(left + re.escape(term), re.IGNORECASE), re.compile(left + re.escape(term) + right, re.IGNORECASE)
+
+
+def rate(texts, patterns) -> Match:
+    """How a hit whose text is `texts` matches: by its worst term, each where it matches best."""
+    worst = Match.WORD
+    for start, whole in patterns:
+        if any(whole.search(t) for t in texts):
+            continue
+        if not any(start.search(t) for t in texts):
+            return Match.INSIDE
+        worst = Match.WORD_START
+    return worst
+
+
+def text_search(con, query, limit, category, least=Match.INSIDE):
+    """(id, snippet) of the images whose text has every term of `query`, best first. Hits that
+    match worse than `least` are left out."""
     cat_sql, cat_arg = (" AND f.category = ?", [category]) if category else ("", [])
-    expr = fts_expr(query)
-    if expr:
-        sql = (f"SELECT f.id, snippet(files_fts, -1, char({ord(HL_START)}), char({ord(HL_END)}), '…', 48) AS snip "
-               "FROM files_fts JOIN files f ON f.id = files_fts.rowid "
-               f"WHERE files_fts MATCH ?{cat_sql} ORDER BY bm25(files_fts) LIMIT ?")
-        rows = con.execute(sql, [expr, *cat_arg, limit]).fetchall()
+    terms = [t for t in query.split() if len(t) >= 3]  # trigram tokenizer: shorter terms can't use the index
+    if terms:
+        expr = fts_expr(terms)
+        rows = con.execute("SELECT f.id, f.ocr_text, f.description FROM files_fts JOIN files f ON f.id = files_fts.rowid "
+                           f"WHERE files_fts MATCH ?{cat_sql} ORDER BY bm25(files_fts)", [expr, *cat_arg])
     else:  # every word too short for the trigram index: a substring match, with % and _ taken literally
+        expr, terms = None, [query]
         like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        sql = (f"SELECT f.id, NULL AS snip FROM files f "
-               f"WHERE (f.ocr_text LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\'){cat_sql} LIMIT ?")
-        rows = con.execute(sql, [like, like, *cat_arg, limit]).fetchall()
-    return [(r["id"], r["snip"]) for r in rows]
+        rows = con.execute("SELECT f.id, f.ocr_text, f.description FROM files f "
+                           f"WHERE (f.ocr_text LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\'){cat_sql}",
+                           [like, like, *cat_arg])
+    patterns = [_word_patterns(t) for t in terms]
+    ids = []
+    with contextlib.closing(rows):
+        for fid, *texts in rows:
+            if rate(texts, patterns) >= least:
+                ids.append(fid)
+                if len(ids) == limit:
+                    break
+    snippets = _snippets(con, expr, ids) if expr else {}
+    return [(fid, snippets.get(fid)) for fid in ids]
+
+
+def _snippets(con, expr: str, ids: list[int]) -> dict[int, str]:
+    """The matches in these hits' text, marked, in a stretch of it. Only for the hits that are
+    shown: making one reads the whole text."""
+    out = {}
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        out.update(con.execute(
+            f"SELECT rowid, snippet(files_fts, -1, char({ord(HL_START)}), char({ord(HL_END)}), '…', 48) "
+            f"FROM files_fts WHERE files_fts MATCH ? AND rowid IN ({','.join('?' * len(chunk))})", [expr, *chunk]))
+    return out
 
 
 @dataclass(frozen=True)
@@ -141,7 +191,10 @@ def run_search(con, query: SearchQuery, models: ModelManager, cache: VectorCache
         return fetch_results(con, [(r["id"], None, 0.0, None) for r in rows])
 
     pool = max(SEARCH_POOL, query.limit)  # candidates per retriever; never fewer than asked for
-    text_hits = [] if query.mode is SearchMode.SEMANTIC else text_search(con, text, pool, query.category)
+    # hybrid: a term inside a word ("cat" in "notification") is too weak to count as a text match;
+    # with even a poor embedding match on top it would outrank the best embedding matches
+    least = Match.WORD_START if query.mode is SearchMode.HYBRID else Match.INSIDE
+    text_hits = [] if query.mode is SearchMode.SEMANTIC else text_search(con, text, pool, query.category, least)
     sem_hits = [] if query.mode is SearchMode.TEXT else semantic_search(
         con, text, pool, query.category, models, query.min_sim, cache)
 

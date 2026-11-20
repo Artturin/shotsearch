@@ -523,6 +523,24 @@ def test_hybrid_search_fuses_both(indexed):
     assert len(indexed.search(SearchQuery("red picture", limit=2))) == 2
 
 
+def test_hybrid_search_ignores_text_inside_a_word(app, tmp_path, stubs):
+    """"red" inside "covered" is not a text match for a hybrid search: with the image's (weak)
+    embedding match on top it would rank above the image that really shows red."""
+    pics = tmp_path / "pics"
+    make_image(pics / "red.png", "red", (10, 10))
+    make_image(pics / "green.png", "green", (8, 8))
+    make_image(pics / "blue.png", "blue", (9, 9))
+    stubs.ocr.texts.update({(10, 10): "nothing to see", (8, 8): "covered in dust", (9, 9): "redo the build"})
+    app.index(opts(pics))
+
+    hits = {Path(r.path).name: r for r in app.search(SearchQuery("red"))}
+    assert list(hits)[:2] == ["blue.png", "red.png"]  # a word that starts with "red" still counts
+    assert hits["blue.png"].snippet != hits["blue.png"].snippet_plain  # its match is marked
+    green = hits["green.png"]
+    assert green.similarity == pytest.approx(0.0) and green.snippet == "covered in dust"  # found by its embedding only
+    assert names(app.search(SearchQuery("red", SearchMode.TEXT))) != []  # text search still finds substrings
+
+
 def test_category_filter_and_listing(indexed):
     assert set(indexed.indexed_categories()) == {"reddish", "greenish", "bluish"}
     listing = indexed.search(SearchQuery(category="reddish"))
