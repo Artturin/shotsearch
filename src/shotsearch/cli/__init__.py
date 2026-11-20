@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 from shotsearch.cli.picker import fzf_available, pick
-from shotsearch.cli.render import Progress, Style, die, held_back_lines, print_plan, tilde, warn
+from shotsearch.cli.render import Progress, Style, die, held_back_lines, print_plan, shown, tilde, warn
 from shotsearch.core import (
     DEFAULT_MODEL,
     DEFAULT_PROFILE,
@@ -202,9 +202,9 @@ def cmd_search(app: ShotSearch, args):
         if not results:
             print(f"{s.d}no matches{s.r}", file=sys.stderr)
         for i, r in enumerate(results, 1):
-            cat = f"{r.category or '?'} {r.category_score or 0:.2f}"
+            cat = f"{shown(r.category or '?')} {r.category_score or 0:.2f}"
             print(f"{s.d}{i:3}.{s.r} {s.y}{cat:<16}{s.r} {s.b}{tilde(r.path)}{s.r}")
-            snip = " ".join(r.snippet.split())
+            snip = shown(" ".join(r.snippet.split()), keep=HL_START + HL_END)
             if snip:
                 snip = snip.replace(HL_START, s.hl).replace(HL_END, s.hl_end)
                 print(f"     {s.d}{snip}{s.r}")
@@ -226,28 +226,28 @@ def cmd_show(app: ShotSearch, args):
     r = app.get_image(args.path)
     s = Style(sys.stdout.isatty())
     print(f"{s.b}{tilde(r.path)}{s.r}")
-    print(f"  category  {r.category} ({(r.category_score or 0):.2f})")
+    print(f"  category  {shown(str(r.category))} ({(r.category_score or 0):.2f})")
     print(f"  size      {r.width}x{r.height}, {r.size} bytes")
     if r.ocr_conf is not None:
         print(f"  ocr conf  {r.ocr_conf:.2f}")
     if r.error:
-        print(f"  error     {r.error}")
+        print(f"  error     {shown(r.error)}")
     if r.description:
-        print(f"\n{s.b}Description{s.r}\n{r.description}")
-    print(f"\n{s.b}Text{s.r}\n{r.ocr_text or s.d + '(none)' + s.r}")
+        print(f"\n{s.b}Description{s.r}\n{shown(r.description, newlines=True)}")
+    print(f"\n{s.b}Text{s.r}\n{shown(r.ocr_text, newlines=True) or s.d + '(none)' + s.r}")
     return 0
 
 
 def cmd_stats(app: ShotSearch, args):
     st = app.stats(with_errors=args.errors)
-    print(f"index      {app.db_path}")
-    print(f"model      {st.model or '-'}")
+    print(f"index      {tilde(str(app.db_path))}")
+    print(f"model      {shown(st.model or '-')}")
     print(f"images     {st.total} ({st.with_text} with text, {st.errors} errors)")
     print("categories:")
     for c in st.categories:
-        print(f"  {c.name or '-':<16} {c.count:6}   avg score {c.avg_score or 0:.2f}")
+        print(f"  {shown(c.name or '-'):<16} {c.count:6}   avg score {c.avg_score or 0:.2f}")
     for path, error in st.error_files:
-        print(f"  {tilde(path)}: {error}")
+        print(f"  {tilde(path)}: {shown(error)}")
     warn_if_categories_stale(app)
     warn_if_pending(app)
     return 0
@@ -260,7 +260,7 @@ def cmd_recategorize(app: ShotSearch, args):
     prefix = "[dry-run] " if args.dry_run else ""
     print(f"{prefix}{plan.changed} of {plan.total} image(s) change category")
     for c in plan.changes:
-        print(f"  {c.old or '-':>14} -> {c.new:<14} {c.count}")
+        print(f"  {shown(c.old or '-'):>14} -> {shown(c.new):<14} {c.count}")
     return 0
 
 
@@ -275,7 +275,7 @@ def cmd_categories(app: ShotSearch, args):
         return 0
     print(f"categories ({app.categories_source() or 'built-in defaults'}):")
     for name, prompt in app.categories().items():
-        print(f"  {name:<14} {prompt}")
+        print(f"  {shown(name):<14} {shown(prompt)}")
     return 0
 
 
@@ -372,7 +372,7 @@ def cmd_profiles(_app: None, args):
             finally:
                 other.close()
         except ShotsearchError as e:
-            print(f"{mark} {label:<14}      ? images  ({e})")
+            print(f"{mark} {label:<14}      ? images  ({shown(str(e))})")
     return 0
 
 

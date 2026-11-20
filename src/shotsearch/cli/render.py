@@ -9,19 +9,34 @@ from pathlib import Path
 
 from shotsearch.core import PROG, IndexPlan
 
+# C0 and C1 control characters and DEL, as visible escapes
+_CONTROL = {c: f"\\x{c:02x}" for c in (*range(0x20), 0x7F, *range(0x80, 0xA0))}
+_CONTROL_KEEP_NEWLINES = {c: e for c, e in _CONTROL.items() if c != 0x0A}
+
+
+def shown(text: str, *, newlines: bool = False, keep: str = "") -> str:
+    """Text from files or the index (paths, OCR text, error messages) as the terminal should show
+    it: control characters as visible \\xNN, never sent as they are. A file name can hold escape
+    sequences that retitle or clear the terminal, or (OSC 52) write the clipboard."""
+    table = _CONTROL_KEEP_NEWLINES if newlines else _CONTROL
+    if keep:
+        table = {c: e for c, e in table.items() if chr(c) not in keep}
+    return text.translate(table)
+
 
 def die(msg: str, code: int = 1):
-    print(f"{PROG}: error: {msg}", file=sys.stderr)
+    print(f"{PROG}: error: {shown(msg, newlines=True)}", file=sys.stderr)
     sys.exit(code)
 
 
 def warn(msg: str):
-    print(f"{PROG}: warning: {msg}", file=sys.stderr)
+    print(f"{PROG}: warning: {shown(msg, newlines=True)}", file=sys.stderr)
 
 
 def tilde(p: str) -> str:
+    """A path for display: ~ for the home folder, control characters shown escaped (see `shown`)."""
     home = str(Path.home())
-    return "~" + p[len(home):] if p == home or p.startswith(home + os.sep) else p
+    return shown("~" + p[len(home):] if p == home or p.startswith(home + os.sep) else p)
 
 
 class Style:

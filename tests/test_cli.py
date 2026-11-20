@@ -115,6 +115,23 @@ def test_search_output_formats(run, pics):
                                  "the index has: bluish, greenish, reddish\n")
 
 
+def test_control_characters_in_file_names_are_shown_not_sent_to_the_terminal(run, tmp_path):
+    """A downloaded file's name can hold escape sequences: printed as they are, they retitle or clear
+    the terminal (OSC 52 even writes the clipboard). Machine output (--paths, --json) stays exact."""
+    folder = tmp_path / "evil\x1b[2J"
+    name = "x\x1b]0;PWNED\x07.png"
+    make_image(folder / name, "green")
+    (folder / "broken\x1b[5m.png").write_bytes(b"not an image")
+    shown_folder = str(folder).replace("\x1b", "\\x1b")
+    outputs = [run("index", "-n", "-v", folder), run("index", folder), run("search", "-t", "green"),
+               run("show", folder / name), run("stats", "--errors"), run("prune", "-n", "-v", folder)]
+    for _, out, err in outputs:
+        assert "\x1b" not in out + err and "\x07" not in out + err
+    assert f"{shown_folder}/x\\x1b]0;PWNED\\x07.png" in outputs[2][1]  # visible instead
+    assert f"{shown_folder}/broken\\x1b[5m.png" in outputs[4][1]
+    assert run("search", "--paths", "-t", "green")[1] == f"{folder / name}\n"
+
+
 def test_show_and_stats(run, pics):
     run("index", pics)
     code, out, _ = run("show", pics / "green.png")
