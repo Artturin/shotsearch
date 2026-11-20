@@ -6,6 +6,7 @@
                                 screens.py
     Tasks and its messages      workers.py   core calls on thread workers; callbacks -> messages
     image widgets and decoding  images.py    textual-image (kitty graphics, Sixel, Unicode), PIL
+    PlainStatic, plain          plain.py     data shown as text: no markup, control characters visible
 
 It uses shotsearch.core and shotsearch.common only: no Qt.
 """

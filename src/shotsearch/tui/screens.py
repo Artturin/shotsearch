@@ -45,6 +45,7 @@ from shotsearch.core import (
     resolve_profile,
 )
 from shotsearch.tui.images import RENDERERS, BaseImage, decode_preview
+from shotsearch.tui.plain import PlainStatic, plain
 from shotsearch.tui.workers import TaskFailed, TaskFinished, TaskProgress, Tasks
 
 OPENER_WATCH_SECONDS = 10.0  # how long the opener's output is collected for the messages screen
@@ -95,11 +96,8 @@ def _watch_opener(app, folder: str, proc: subprocess.Popen, out):
         pass
 
 
-class StatusBar(Static):
+class StatusBar(PlainStatic):
     """One line: profile, index stats, model state. Follows the app's `status_text`."""
-
-    def __init__(self, content: str = "", **kwargs):
-        super().__init__(content, markup=False, **kwargs)  # profile names and errors are data, not markup
 
     def on_mount(self):
         self.watch(self.app, "status_text", self._show)
@@ -151,7 +149,7 @@ class DetailScreen(SubScreen):
         with Horizontal(id="detail"):
             yield RENDERERS[self.app.images](id="detail-image")
             with Vertical(id="detail-side"):
-                yield Static(self._info(None), id="detail-info", markup=False)
+                yield PlainStatic(self._info(None), id="detail-info")
                 yield TextArea("", read_only=True, id="detail-text")
         yield from self.compose_status()
 
@@ -175,7 +173,7 @@ class DetailScreen(SubScreen):
         self.query_one("#detail-info", Static).update(
             self._info(record) + ("" if record else "\nNo longer in the index"))
         self.text = record.ocr_text if record else ""
-        self.query_one("#detail-text", TextArea).load_text(self.text)
+        self.query_one("#detail-text", TextArea).load_text(plain(self.text))  # `t` copies self.text
         if image is not None:
             self.query_one("#detail-image", BaseImage).image = image
 
@@ -231,8 +229,8 @@ class IndexScreen(SubScreen):
                 yield Button("Start", id="start", variant="primary")
                 yield Button("Cancel", id="cancel", disabled=True)
             yield ProgressBar(total=100, id="bar", show_eta=False)  # empty until a run starts, not "busy"
-            yield Static("", id="current", markup=False)
-            yield Static("", id="summary", markup=False)
+            yield PlainStatic("", id="current")
+            yield PlainStatic("", id="summary")
         yield from self.compose_status()
 
     def on_mount(self):
@@ -363,7 +361,7 @@ class CategoriesScreen(SubScreen):
                     "saving would split it at the “: ”. Rename it in the GUI or in categories.json first.")
         yield Label("One category per line as “name: prompt”. A prompt is a short description of what the image looks like.")
         yield TextArea(categories_to_text(categories), id="categories")
-        yield Static(note, id="outcome", markup=False)
+        yield PlainStatic(note, id="outcome")
         yield from self.compose_status()
 
     def on_mount(self):
@@ -466,11 +464,10 @@ class ModelsScreen(SubScreen):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="models"):
-            yield Static("Loading…", id="models-info", markup=False)
+            yield PlainStatic("Loading…", id="models-info")
             yield ProgressBar(total=100, id="bar", show_eta=False)  # empty until a run starts, not "busy"
-            yield Static("r: preview switching the index to the configured embedding model\n"
-                         "o: preview redoing the text of images read with other OCR settings",
-                         id="outcome", markup=False)
+            yield PlainStatic("r: preview switching the index to the configured embedding model\n"
+                              "o: preview redoing the text of images read with other OCR settings", id="outcome")
         yield from self.compose_status()
 
     def on_mount(self):
@@ -626,7 +623,7 @@ class ProfilesScreen(SubScreen):
         options.clear_options()
         current = self.core.profile.label
         for name, about in message.result:
-            options.add_option(Option(Content(f"{'*' if name == current else ' '} {name:<16} {about}"), id=name))
+            options.add_option(Option(Content(plain(f"{'*' if name == current else ' '} {name:<16} {about}")), id=name))
         names = [name for name, _ in message.result]
         if current in names:
             options.highlighted = names.index(current)
@@ -660,7 +657,7 @@ class MessagesScreen(SubScreen):
 
     def compose(self) -> ComposeResult:
         note = f" ({self.app.images_note})" if self.app.images_note else ""
-        yield Static(f"Images: {self.app.images}{note}", id="images-note", markup=False)
+        yield PlainStatic(f"Images: {self.app.images}{note}", id="images-note")
         text = "\n".join(self.app.captured) or "Nothing has been printed or warned about."
-        yield TextArea(text, read_only=True, id="messages")
+        yield TextArea(plain(text), read_only=True, id="messages")
         yield from self.compose_status()

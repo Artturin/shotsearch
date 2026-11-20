@@ -11,12 +11,12 @@ from textual.containers import Horizontal
 from textual.events import MouseScrollDown, MouseScrollUp, Resize
 from textual.message import Message
 from textual.widget import Widget
-from textual.widgets import Static
 
 from shotsearch.common.cache import LruCache
 from shotsearch.common.text import category_label, match_label
 from shotsearch.core import SearchResult
 from shotsearch.tui.images import RENDERERS, decode_boxed
+from shotsearch.tui.plain import PlainStatic
 from shotsearch.tui.workers import TaskFinished, Tasks
 
 ROW_HEIGHT = 5              # terminal rows per result
@@ -31,7 +31,7 @@ class ResultRow(Horizontal):
     def __init__(self, renderer: str):
         super().__init__()
         self._image = RENDERERS[renderer]()
-        self._text = Static("", markup=False)
+        self._text = PlainStatic("")
         self.path: str | None = None
 
     def compose(self) -> ComposeResult:

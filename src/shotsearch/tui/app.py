@@ -36,6 +36,7 @@ from shotsearch.core import (
     resolve_profile,
 )
 from shotsearch.tui.images import RENDERERS, BaseImage, choose_renderer, decode_preview, ensure_full_colour
+from shotsearch.tui.plain import PlainStatic, plain
 from shotsearch.tui.results import ResultsList
 from shotsearch.tui.screens import (
     CategoriesScreen,
@@ -91,12 +92,12 @@ class MainScreen(Tasks, Screen):
                                    "Otherwise Text also finds parts of words, Hybrid the starts of words.")
             yield Select([("All categories", ALL_CATEGORIES)], value=ALL_CATEGORIES, allow_blank=False, id="category")
             yield Input(value=str(DEFAULT_LIMIT), type="integer", id="limit")
-        yield Static("", id="hits", markup=False)
+        yield PlainStatic("", id="hits")
         with Horizontal(id="body"):
             yield ResultsList(self.app.images, id="results")
             with Vertical(id="preview"):
                 yield RENDERERS[self.app.images](id="preview-image")
-                yield Static("", id="preview-info", markup=False)
+                yield PlainStatic("", id="preview-info")
         yield StatusBar("")
         yield Footer()
 
@@ -139,8 +140,9 @@ class MainScreen(Tasks, Screen):
         select = self.query_one("#category", Select)
         current = select.value if isinstance(select.value, str) else ALL_CATEGORIES
         self._filling = True
-        # category names come from categories.json: shown as they are, never read as markup
-        select.set_options([("All categories", ALL_CATEGORIES), *((Content(name), name) for name in categories)])
+        # category names come from categories.json: shown as they are, never read as markup, control
+        # characters made visible (the value stays the real name)
+        select.set_options([("All categories", ALL_CATEGORIES), *((Content(plain(name)), name) for name in categories)])
         select.value = current if current in categories else ALL_CATEGORIES
         self.call_after_refresh(self._filled)
 
@@ -300,6 +302,11 @@ class ShotSearchApp(Tasks, App):
         self._running_tasks: set[int] = set()  # started by run_task, thread not yet done
         self._retiring: list[tuple[set[int], ShotSearch]] = []  # an index switched away from, closed once
                                                                 # the tasks that were running then have ended
+
+    def notify(self, message: str, *, title: str = "", markup: bool = False, **kwargs) -> None:
+        """Notifications show paths and errors: never markup, control characters made visible (see
+        tui.plain). Screens' and widgets' notify() come here too."""
+        super().notify(plain(message), title=plain(title), markup=False, **kwargs)
 
     def get_default_screen(self) -> Screen:
         return MainScreen()

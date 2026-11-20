@@ -146,7 +146,8 @@ def test_tui_classes_do_not_shadow_textual_attributes():
     import shotsearch.tui.workers
 
     hooks = {"compose", "render", "BINDINGS", "CSS_PATH", "DEFAULT_CSS", "TITLE", "ENABLE_COMMAND_PALETTE",
-             "get_default_screen", "__init__"}
+             "get_default_screen", "__init__",
+             "notify"}  # ShotSearchApp.notify: on purpose, makes control characters visible, then calls Textual's
     clashes = []
     for module in (shotsearch.tui.app, shotsearch.tui.results, shotsearch.tui.screens, shotsearch.tui.workers):
         for node in ast.parse(inspect.getsource(module)).body:
@@ -1347,8 +1348,66 @@ def test_text_that_looks_like_markup_is_shown_as_it_is(app, pics, stubs):
     drive(scenario)
 
 
+def drawn(screen) -> str:
+    """Every character the screen draws, toasts included (not the style codes Textual adds around them)."""
+    return "\n".join("".join(segment.text for segment in strip) for strip in screen._compositor.render_strips())
+
+
+CONTROL = ("\x1b", "\x07", "\x9b")  # ESC, BEL, CSI (C1)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names cannot hold control characters")
+def test_control_characters_in_data_are_shown_not_sent_to_the_terminal(app, stubs, tmp_path, monkeypatch):
+    """Textual sends a Static's text to the terminal as it is, also with markup=False. A file name, an
+    OCR text or a category name can hold escape sequences that write the clipboard (OSC 52), retitle
+    or clear the terminal: every screen shows them as visible \\xNN."""
+    import json
+
+    from textual.widgets import Select
+
+    folder = tmp_path / "pics" / "dir\x1b]0;TITLE\x07"
+    make_image(folder / "x\x1b[2J\x9b5m.png", "red", (12, 12))
+    stubs.ocr.texts[(12, 12)] = "sweet \x1b]52;c;aGk=\x07 home"
+    app.categories_path.write_text(json.dumps({"\x1b[31mred": "a red picture", "greenish": "a green picture"}))
+    app.index(IndexOptions(paths=[tmp_path / "pics"]))
+    fake_opener(tmp_path, monkeypatch, 'echo "no handler for $1" >&2\nexit 4')
+
+    def assert_plain(screen):
+        text = drawn(screen)
+        assert not [c for c in CONTROL if c in text] and "\\x1b" in text
+
+    async def scenario():
+        tui = ShotSearchApp(app)
+        async with tui.run_test(size=SIZE) as pilot:
+            await until(pilot, lambda: tui.overview is not None)
+            category = tui.main.query_one("#category", Select)
+            assert "\x1b[31mred" in [o[1] for o in category._options]  # chosen by its real name
+            await search(pilot, "sweet", SearchMode.TEXT)
+            assert len(tui.main.results.results) == 1
+            await until(pilot, lambda: "sweet" in static_text(tui.main, "#preview-info"))
+            await pilot.pause(0.1)
+            assert_plain(tui.main)
+            await pilot.press("o")  # "Opening <folder>", then the opener's failure with its output
+            await until(pilot, lambda: notes(tui)[-1][1] == "error")
+            await pilot.pause(0.1)
+            assert_plain(tui.main)
+            await pilot.press("enter")
+            await until(pilot, lambda: isinstance(tui.screen, DetailScreen) and "sweet" in tui.screen.text)
+            await pilot.pause(0.1)
+            detail = tui.screen
+            assert isinstance(detail, DetailScreen)
+            assert_plain(detail)
+            assert detail.text == "sweet \x1b]52;c;aGk=\x07 home"  # what `t` copies: the text itself
+            await pilot.press("escape")
+            screen = await open_screen(pilot, "exclamation_mark", "MessagesScreen")  # the opener's output
+            await pilot.pause(0.1)
+            assert_plain(screen)
+    drive(scenario)
+
+
 def test_every_static_in_the_tui_shows_plain_text():
-    """Any Static the TUI creates shows data (paths, OCR text, errors): none may parse markup."""
+    """Any Static the TUI creates shows data (paths, OCR text, errors): it is a PlainStatic, which
+    parses no markup and shows control characters as visible \\xNN."""
     import ast
     import inspect
 
@@ -1361,8 +1420,8 @@ def test_every_static_in_the_tui_shows_plain_text():
         for node in ast.walk(ast.parse(inspect.getsource(module))):
             plain = isinstance(node, ast.Call) and any(
                 k.arg == "markup" and getattr(k.value, "value", True) is False for k in node.keywords)
-            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Static" and not plain:
-                missing.append(f"{module.__name__}:{node.lineno}")
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Static":
+                missing.append(f"{module.__name__}:{node.lineno}")  # a PlainStatic instead
             if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "notify" and not plain:
                 missing.append(f"{module.__name__}:{node.lineno} notify")  # notifications show paths and errors
     assert missing == []
