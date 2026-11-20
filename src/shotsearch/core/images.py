@@ -38,6 +38,7 @@ def _flatten(im):
 def load_image(path: Path):
     """The first frame as an upright RGB image, transparency flattened onto white."""
     from PIL import Image
+    supported_extensions()  # registers the HEIF opener when it is installed (reembed doesn't plan first)
     Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     with Image.open(path) as im:
         im.seek(0)  # first frame of GIFs

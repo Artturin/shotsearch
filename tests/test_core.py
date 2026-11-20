@@ -749,6 +749,21 @@ def test_load_image_opaque_is_untouched(tmp_path):
     assert load_image(tmp_path / "o.png").getpixel((1, 1)) == (10, 20, 30)
 
 
+def test_load_image_reads_heic_in_a_fresh_process(tmp_path):
+    # In a fresh process nothing may have registered the HEIF opener yet (reembed calls load_image
+    # without planning first): load_image must not depend on another call having done it.
+    import subprocess
+    import sys
+    pillow_heif = pytest.importorskip("pillow_heif")
+    pillow_heif.register_heif_opener()
+    Image.new("RGB", (16, 16), (255, 0, 0)).save(tmp_path / "a.heic")
+    code = ("import sys; from pathlib import Path; from shotsearch.core.images import load_image; "
+            "print(load_image(Path(sys.argv[1])).size)")
+    out = subprocess.run([sys.executable, "-c", code, str(tmp_path / "a.heic")],
+                         check=False, capture_output=True, text=True)
+    assert (out.returncode, out.stdout.strip()) == (0, "(16, 16)"), out.stderr
+
+
 def test_load_thumbnail_fits_the_box_and_never_enlarges(tmp_path):
     Image.new("RGB", (400, 200), (10, 20, 30)).save(tmp_path / "wide.jpg")
     Image.new("RGBA", (10, 10), (0, 0, 0, 0)).save(tmp_path / "small.png")
