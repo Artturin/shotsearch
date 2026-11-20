@@ -63,6 +63,24 @@ def warn(msg: str):
     print(f"{PROG}: warning: {shown(msg, newlines=True)}", file=sys.stderr)
 
 
+def print_paths(paths, null: bool = False):
+    """Paths for another program (`search --paths`, `pick`): exact, one per line, or each ended by a
+    NUL with `null` (-0, for xargs -0). On a terminal they are for reading: control characters shown
+    escaped. A path with a line break would be read as two paths downstream (`| xargs rm`): left out
+    with a warning, unless -0."""
+    if null:
+        sys.stdout.write("".join(f"{p}\0" for p in paths))
+        return
+    tty = sys.stdout.isatty()
+    for p in paths:
+        if tty:
+            print(shown(p))
+        elif "\n" in p:
+            warn(f"{shown(p)}: left out, its name holds a line break; use -0 to get every path")
+        else:
+            print(p)
+
+
 def tilde(p: str, platform: str = sys.platform) -> str:
     """A path for display: ~ for the home folder, control characters shown escaped (see `shown`).
     Not on Windows, where cmd.exe, Explorer and the Run dialog don't expand ~."""

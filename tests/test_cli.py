@@ -140,6 +140,27 @@ def test_control_characters_in_file_names_are_shown_not_sent_to_the_terminal(run
     assert run("search", "--paths", "-t", "green")[1] == f"{folder / name}\n"
 
 
+@posix_only("Windows forbids line breaks and control characters in file names")
+def test_paths_output_never_splits_a_path_in_two(run, tmp_path, monkeypatch):
+    """`search --paths | xargs rm`: a file named "a\\n/home/me/notes.png" read as two paths would
+    act on a file that was never found. Left out with a warning; -0 gives every path exactly."""
+    folder = tmp_path / "pics"
+    two_lines = folder / "a\n.png"
+    plain = folder / "b.png"
+    make_image(two_lines, "green")
+    make_image(plain, "green", (9, 9))
+    run("index", folder)
+
+    code, out, err = run("search", "--paths", "-t", "green")
+    assert (code, out) == (0, f"{plain}\n")
+    assert "a\\x0a.png: left out" in err and "-0" in err
+    assert run("search", "-0", "-t", "green")[1:] == (f"{two_lines}\0{plain}\0", "")
+
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)  # for reading: escaped, none left out
+    escaped = str(two_lines).replace("\n", "\\x0a")
+    assert run("search", "--paths", "-t", "green")[1:] == (f"{escaped}\n{plain}\n", "")
+
+
 def test_show_and_stats(run, pics):
     run("index", pics)
     code, out, _ = run("show", pics / "green.png")
@@ -268,13 +289,39 @@ def test_pick_pipes_results_through_fzf(run, pics, monkeypatch):
 
     def fake_fzf(cmd, input, **kw):
         seen["cmd"], seen["input"] = cmd, input
-        return type("Proc", (), {"stdout": input.splitlines()[0] + "\n", "returncode": 0})()
+        return type("Proc", (), {"stdout": input.split("\0")[0] + "\0", "returncode": 0})()
 
     monkeypatch.setattr("shotsearch.cli.picker.shutil.which", lambda name: f"/bin/{name}")
     monkeypatch.setattr("shotsearch.cli.picker.subprocess.run", fake_fzf)
     code, out, _ = run("pick", "-c", "greenish")
     assert (code, out) == (0, f"{pics / 'green.png'}\n")
-    assert seen["cmd"][0] == "fzf" and "chafa" in seen["cmd"][3]
+    assert seen["cmd"][0] == "fzf" and "chafa" in seen["cmd"][seen["cmd"].index("--preview") + 1]
+
+
+@posix_only("`pick` is not supported on Windows")
+def test_pick_keeps_a_path_with_a_line_break_whole(run, tmp_path, monkeypatch):
+    """Paths go to fzf and come back NUL-separated, so a line break in a name cannot make two entries
+    of one; what is printed follows `search --paths` and `-0`."""
+    folder = tmp_path / "pics"
+    two_lines = folder / "a\n.png"
+    plain = folder / "b.png"
+    make_image(two_lines, "green")
+    make_image(plain, "green", (9, 9))
+    run("index", folder)
+    seen = {}
+
+    def fake_fzf(cmd, input, **kw):  # the user chooses everything
+        seen["cmd"], seen["input"] = cmd, input
+        return type("Proc", (), {"stdout": input + "\0", "returncode": 0})()
+
+    monkeypatch.setattr("shotsearch.cli.picker.shutil.which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr("shotsearch.cli.picker.subprocess.run", fake_fzf)
+    code, out, err = run("pick", "-t", "green")
+    assert "--read0" in seen["cmd"] and "--print0" in seen["cmd"]
+    assert sorted(seen["input"].split("\0")) == sorted([str(two_lines), str(plain)])
+    assert (code, out) == (0, f"{plain}\n") and "a\\x0a.png: left out" in err
+    code, out, err = run("pick", "-0", "-t", "green")
+    assert (code, sorted(out.split("\0"))) == (0, sorted(["", str(two_lines), str(plain)])) and err == ""
 
 
 def test_gui_without_the_extra_explains_what_to_install(run, monkeypatch):

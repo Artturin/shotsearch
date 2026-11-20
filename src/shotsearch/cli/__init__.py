@@ -28,6 +28,7 @@ from shotsearch.cli.render import (
     die,
     held_back_lines,
     on_windows,
+    print_paths,
     print_plan,
     shown,
     tilde,
@@ -207,9 +208,8 @@ def cmd_search(app: ShotSearch, args):
         print(json.dumps([{"path": r.path, "category": r.category, "category_score": r.category_score,
                            "score": r.score, "similarity": r.similarity, "snippet": r.snippet_plain}
                           for r in results], ensure_ascii=False, indent=2))
-    elif args.paths:
-        for r in results:
-            print(r.path)
+    elif args.paths or args.null:
+        print_paths([r.path for r in results], null=args.null)
     else:
         s = Style(sys.stdout.isatty())
         if not results:
@@ -239,7 +239,7 @@ def cmd_pick(app: ShotSearch, args):
         print("no matches", file=sys.stderr)
         return 1
     app.close()  # fzf may stay open for a long time: don't hold the index meanwhile
-    return pick(results, app.db_path)
+    return pick(results, app.db_path, null=args.null)
 
 
 def cmd_show(app: ShotSearch, args):
@@ -516,10 +516,15 @@ def build_parser():
                        help="drop embedding matches with cosine similarity below X "
                             "(see \"similarity\" in --json output to pick a value)")
         p.add_argument("--device", default=None, help=DEVICE_HELP)
+        null_help = "each path ended by a NUL instead of a line break, for xargs -0 (none left out)"
         if name == "search":
             out = p.add_mutually_exclusive_group()
-            out.add_argument("--paths", action="store_true", help="print paths only")
+            out.add_argument("--paths", action="store_true",
+                             help="print paths only (one with a line break in it is left out: see -0)")
+            out.add_argument("-0", "--null", action="store_true", help=f"print paths only, {null_help}")
             out.add_argument("--json", action="store_true")
+        else:
+            p.add_argument("-0", "--null", action="store_true", help=f"print the chosen paths {null_help}")
         p.set_defaults(func=func)
 
     p = sub.add_parser("show", help="show what is stored for an image")

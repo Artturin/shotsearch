@@ -95,6 +95,7 @@ ss search -s "cat on a keyboard"   # meaning only
 ss search -c meme "monday"         # within one category
 ss search -c anime                 # everything in a category, best matches first
 ss search -k 100 --json "error"    # more results, machine-readable (includes "similarity")
+ss search -0 -t receipt | xargs -0 ls -l   # paths for other programs, exact (--paths: one per line)
 ss pick "error"                    # choose in fzf with image previews (chafa); not on Windows
 ss show ~/Pictures/Screenshots/x.png
 ss stats --errors
