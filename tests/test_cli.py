@@ -379,3 +379,16 @@ def test_the_reembed_progress_counts_images_indexed_while_it_ran_once(tty_progre
                   ProgressEvent(Stage.REEMBED, current=3, total=3, path="/p/c.png")]:
         progress(event)
     assert [line.split(" (")[0] for line in tty_progress()] == ["embedding 1/2", "embedding 2/2", "embedding 3/3"]
+
+
+def test_paths_under_home_are_shortened_to_tilde_except_on_windows():
+    """cmd.exe, Explorer and the Run dialog don't expand ~, so on Windows a path is shown in full:
+    a ~\\Pictures\\x.png copied from the output would lead nowhere."""
+    from pathlib import Path
+
+    from shotsearch.cli.render import tilde
+    inside, outside = str(Path.home() / "pics" / "x.png"), str(Path("/elsewhere/x.png").resolve())
+    assert tilde(inside, platform="linux") == "~" + inside[len(str(Path.home())):]
+    assert tilde(str(Path.home()), platform="linux") == "~"
+    assert tilde(outside, platform="linux") == outside
+    assert tilde(inside, platform="win32") == inside

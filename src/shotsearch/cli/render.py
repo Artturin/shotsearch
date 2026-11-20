@@ -77,8 +77,11 @@ def warn(msg: str):
     print(f"{PROG}: warning: {shown(msg, newlines=True)}", file=sys.stderr)
 
 
-def tilde(p: str) -> str:
-    """A path for display: ~ for the home folder, control characters shown escaped (see `shown`)."""
+def tilde(p: str, platform: str = sys.platform) -> str:
+    """A path for display: ~ for the home folder, control characters shown escaped (see `shown`).
+    Not on Windows, where cmd.exe, Explorer and the Run dialog don't expand ~."""
+    if platform == "win32":
+        return shown(p)
     home = str(Path.home())
     return shown("~" + p[len(home):] if p == home or p.startswith(home + os.sep) else p)
 
