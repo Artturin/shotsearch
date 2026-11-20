@@ -202,6 +202,33 @@ def test_iter_images_yields_each_file_once_for_overlapping_roots(tmp_path):
     assert found == [a, b]
 
 
+def test_windows_hidden_and_system_folders_are_not_walked(tmp_path, monkeypatch):
+    """Every Windows drive has a $RECYCLE.BIN (hidden and system): indexing D:\\ must not index the
+    pictures deleted from it. Linux has no such attributes, so the check is faked here."""
+    a = write(tmp_path / "a.png")
+    write(tmp_path / "$RECYCLE.BIN" / "S-1-5-21" / "$RXYZ.png")
+    monkeypatch.setattr(indexer, "_windows_hidden", lambda path: os.path.basename(path) == "$RECYCLE.BIN",
+                        raising=False)
+    assert list(indexer.iter_images([tmp_path], EXTS)) == [a]
+
+
+def test_a_folder_left_with_only_windows_hidden_files_looks_unavailable(tmp_path, monkeypatch):
+    """An unplugged drive's folder, or one Windows' sync has not filled yet, can still hold its
+    desktop.ini (hidden and system): that must not count as content, as .stfolder does not."""
+    folder = write(tmp_path / "usb" / "desktop.ini").parent
+    monkeypatch.setattr(indexer, "_windows_hidden", lambda path: os.path.basename(path) == "desktop.ini",
+                        raising=False)
+    gone, held = indexer.hold_back_unreachable([(1, str(folder / "pics" / "x.png"))])
+    assert gone == [] and [h.folder for h in held] == [str(folder)]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drive letters are a Windows thing")
+def test_entries_on_a_drive_letter_that_is_gone_are_held_back():
+    letter = next(f"{c}:\\" for c in "ZYXWVUTSRQPONM" if not os.path.exists(f"{c}:\\"))
+    gone, held = indexer.hold_back_unreachable([(1, f"{letter}pics\\x.png")])
+    assert gone == [] and [h.folder for h in held] == [letter]
+
+
 def test_plan_overlapping_roots_does_not_duplicate(con, tmp_path):
     write(tmp_path / "a.png", b"a")
     write(tmp_path / "sub" / "b.png", b"b")

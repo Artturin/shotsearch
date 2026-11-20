@@ -5,6 +5,7 @@ import contextlib
 import functools
 import hashlib
 import os
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -44,12 +45,32 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+_WINDOWS_HIDDEN = 0x2 | 0x4  # FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
+
+
+def _windows_hidden(path: str) -> bool:
+    """Windows: hidden or system, like the $RECYCLE.BIN and System Volume Information on every
+    drive, or desktop.ini. Always False elsewhere, where there are no such attributes."""
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(os.lstat(path).st_file_attributes & _WINDOWS_HIDDEN)
+    except OSError:
+        return False
+
+
+def hidden(folder: str, name: str) -> bool:
+    """A dot-name, or hidden on Windows: not walked, and not counted when telling whether a folder
+    is empty."""
+    return name.startswith(".") or _windows_hidden(os.path.join(folder, name))
+
+
 def walk_images(root: Path, exts):
     if root.is_file():
         yield root
         return
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        dirnames[:] = sorted(d for d in dirnames if not hidden(dirpath, d))
         for name in sorted(filenames):
             if Path(name).suffix.lower() in exts:
                 yield Path(dirpath) / name
@@ -79,11 +100,12 @@ def _nearest_existing_dir(path: str) -> str:
 
 
 def _looks_unavailable(folder: str, cache: dict[str, bool]) -> bool:
-    """An empty folder (hidden files such as Syncthing's .stfolder do not count), or one that cannot
-    be read: what an unmounted drive's mount point or a folder still waiting for a sync looks like."""
+    """An empty folder (hidden files such as Syncthing's .stfolder or Windows' desktop.ini do not
+    count), or one that cannot be read: what an unmounted drive's mount point or a folder still
+    waiting for a sync looks like."""
     if folder not in cache:
         try:
-            cache[folder] = not any(not name.startswith(".") for name in os.listdir(folder))
+            cache[folder] = not any(not hidden(folder, name) for name in os.listdir(folder))
         except OSError:
             cache[folder] = True
     return cache[folder]
