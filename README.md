@@ -65,6 +65,7 @@ ss index ~/Pictures/Screenshots ~/Pictures/Memes         # first run analyses ev
 
 ss search "cargo build failed"     # hybrid: OCR text + meaning
 ss search -t nixos-unstable        # text only: instant, no model load
+ss search -w cat                   # text must be the whole word: not "catch" or "notification"
 ss search -s "cat on a keyboard"   # meaning only
 ss search -c meme "monday"         # within one category
 ss search -c anime                 # everything in a category, best matches first
@@ -75,6 +76,13 @@ ss stats --errors
 ss prune -n                        # index entries whose file is gone (index does this too)
 ss gui                             # the graphical interface, see below
 ```
+
+Text search finds parts of words too ("voic" finds "invoice", so OCR'd paths and
+identifiers like `qtdeclarative` are found by "declarative"), and lists the
+hits where the words are whole words first, then those where they start a word,
+then the rest. Hybrid search takes only whole words and word starts from the
+text: "cat" inside "notification" is no sign of a cat. With `-w` both take only
+whole words.
 
 Exit status, as grep's: 0 when done, 1 when `search` or `pick` finds nothing
 (or `reembed` has to be run again), 2 on an error.

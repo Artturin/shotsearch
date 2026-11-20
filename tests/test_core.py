@@ -694,6 +694,19 @@ def test_text_search_lists_whole_words_first(app, tmp_path):
     assert names(app.search(SearchQuery("re", SearchMode.TEXT, limit=10)))[-1] == "inside.png"  # LIKE too
 
 
+def test_whole_words_only(app, tmp_path):
+    con = app.db.writer()
+    with con:
+        con.executemany("INSERT INTO files(path, ocr_text) VALUES (?, ?)", [
+            (str(tmp_path / "word.png"), "a red alert"), (str(tmp_path / "start.png"), "redo it"),
+            (str(tmp_path / "inside.png"), "covered")])
+    for mode in (SearchMode.TEXT, SearchMode.HYBRID):  # no embeddings here: hybrid has only its text half
+        assert names(app.search(SearchQuery("red", mode, whole_words=True))) == ["word.png"]
+    assert names(app.search(SearchQuery("red", SearchMode.HYBRID))) == ["word.png", "start.png"]
+    assert app.search(SearchQuery("re", SearchMode.TEXT, whole_words=True)) == []  # LIKE too
+    assert names(app.search(SearchQuery("redo", SearchMode.TEXT, whole_words=True))) == ["start.png"]
+
+
 @pytest.mark.parametrize(("texts", "terms", "expected"), [
     (["a cat sat"], ["cat"], "WORD"),
     (["Cat."], ["cat"], "WORD"),

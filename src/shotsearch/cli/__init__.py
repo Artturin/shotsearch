@@ -3,7 +3,7 @@
 The command-line frontend: parses arguments, calls shotsearch.core, prints what
 comes back. Pipeline per image (see shotsearch.core):
   1. RapidOCR (PP-OCR ONNX models, bundled) -> text, stored in an SQLite FTS5
-     trigram index so partial words match.
+     trigram index so partial words match (whole words are listed first).
   2. SigLIP 2 image embedding -> stored as float32 blobs; used for searching by
      description ("cat on keyboard") and for zero-shot categories.
   3. Category = the closest prompt from a user-editable category list.
@@ -186,7 +186,7 @@ def cmd_prune(app: ShotSearch, args):
 def run_search(app: ShotSearch, args) -> list[SearchResult]:
     mode = SearchMode.TEXT if args.text else SearchMode.SEMANTIC if args.semantic else SearchMode.HYBRID
     return app.search(SearchQuery(text=" ".join(args.query), mode=mode, category=args.category,
-                                  limit=args.limit, min_sim=args.min_sim))
+                                  limit=args.limit, min_sim=args.min_sim, whole_words=args.whole_words))
 
 
 def cmd_search(app: ShotSearch, args):
@@ -487,6 +487,9 @@ def build_parser():
         mode = p.add_mutually_exclusive_group()
         mode.add_argument("-t", "--text", action="store_true", help="OCR text only (fast, no model load)")
         mode.add_argument("-s", "--semantic", action="store_true", help="description/embedding only")
+        p.add_argument("-w", "--whole-words", action="store_true",
+                       help="text matches only where each word of the query is a whole word "
+                            "(otherwise: text search also finds parts of words, hybrid the starts of words)")
         p.add_argument("-c", "--category", help="only this category")
         p.add_argument("-k", "--limit", type=positive_int, default=20)
         p.add_argument("--min-sim", type=float, metavar="X",

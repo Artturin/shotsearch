@@ -105,6 +105,10 @@ def test_search_output_formats(run, pics):
     assert hit["path"] == str(pics / "green.png") and hit["snippet"] == "green picture"
     assert hit["similarity"] == pytest.approx(1.0)
 
+    assert run("search", "-t", "--paths", "pict")[0] == 0  # in "picture"
+    assert run("search", "-t", "-w", "pict") == (1, "", "no matches\n")  # not a whole word
+    assert run("search", "-t", "--whole-words", "--paths", "green")[1] == f"{pics / 'green.png'}\n"
+
     code, out, _ = run("search", "--paths", "-c", "reddish")
     assert code == 0 and sorted(out.split()) == sorted(str(p) for p in pics.rglob("red*.png"))
 

@@ -211,7 +211,8 @@ def run_search(con, query: SearchQuery, models: ModelManager, cache: VectorCache
     pool = max(SEARCH_POOL, query.limit)  # candidates per retriever; never fewer than asked for
     # hybrid: a term inside a word ("cat" in "notification") is too weak to count as a text match;
     # with even a poor embedding match on top it would outrank the best embedding matches
-    least = Match.WORD_START if query.mode is SearchMode.HYBRID else Match.INSIDE
+    least = (Match.WORD if query.whole_words else
+             Match.WORD_START if query.mode is SearchMode.HYBRID else Match.INSIDE)
     text_hits = [] if query.mode is SearchMode.SEMANTIC else text_search(con, text, pool, query.category, least)
     sem_hits = [] if query.mode is SearchMode.TEXT else semantic_search(
         con, text, pool, query.category, models, query.min_sim, cache)

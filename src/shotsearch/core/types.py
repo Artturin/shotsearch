@@ -89,6 +89,7 @@ class SearchQuery:
     category: str | None = None
     limit: int = 20
     min_sim: float | None = None   # drop embedding matches below this cosine similarity
+    whole_words: bool = False      # text matches only where every term is a whole word
 
 
 @dataclass(frozen=True)
