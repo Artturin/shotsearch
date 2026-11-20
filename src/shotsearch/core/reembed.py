@@ -139,6 +139,9 @@ def reembed(con, models: ModelManager, cats: dict[str, str], target: str, *, dry
     if dry_run:
         return report
 
+    if cancel and cancel.cancelled:  # before loading a model, which can take minutes
+        report.cancelled = True
+        return report
     stager = _Stager(con, models, cats, target, report, batch_size, jobs, progress, cancel)
     if todo and not stager.stage(todo):
         report.cancelled = True

@@ -314,6 +314,19 @@ def test_an_index_run_planned_before_a_reembed_switch_does_not_write_old_vectors
     assert embedding_sizes(app) == {10}
 
 
+def test_a_cancelled_reembed_returns_before_loading_the_model(app, pics, stubs):
+    """A settings apply queued behind an index run still runs when the window closes, already
+    cancelled: it must write its file and stop, not first load the new model (minutes to download)."""
+    app.index(opts(pics))
+    app.models.unload(DEFAULT_MODEL)
+    stubs.embedders.clear()
+    cancel = CancelToken()
+    cancel.cancel()
+    assert app.reembed(V2, cancel=cancel).cancelled
+    assert stubs.embedders == {}  # no model was loaded
+    assert app.stats().model == DEFAULT_MODEL
+
+
 def test_reembed_without_embeddings_is_not_needed(app):
     report = app.reembed(V2)
     assert not report.needed and not report.applied and report.model_from is None
