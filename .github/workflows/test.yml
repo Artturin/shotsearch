@@ -31,8 +31,15 @@ jobs:
       - name: Lint
         run: uv run ruff check src tests
 
-      - name: Type check
-        run: uv run ty check
+      # On Linux only, for both platforms: ty checks for the platform it is told, wherever it runs.
+      # The Windows check leaves out the TUI, which uses POSIX-only calls and is not supported there.
+      - name: Type check (Linux)
+        if: runner.os == 'Linux'
+        run: uv run ty check --python-platform linux
+
+      - name: Type check (Windows)
+        if: runner.os == 'Linux'
+        run: uv run ty check --python-platform win32 --exclude src/shotsearch/tui/ --exclude tests/test_tui.py
 
       - name: Test
         run: uv run pytest
