@@ -1,5 +1,6 @@
 """The command-line frontend: argument parsing, output formats, exit codes."""
 import json
+import os
 import sys
 
 import pytest
@@ -121,6 +122,7 @@ def test_search_output_formats(run, pics):
                                  "the index has: bluish, greenish, reddish\n")
 
 
+@posix_only("Windows forbids control characters in file names")
 def test_control_characters_in_file_names_are_shown_not_sent_to_the_terminal(run, tmp_path):
     """A downloaded file's name can hold escape sequences: printed as they are, they retitle or clear
     the terminal (OSC 52 even writes the clipboard). Machine output (--paths, --json) stays exact."""
@@ -223,7 +225,7 @@ def test_windows_writes_utf8_where_output_is_redirected(run, tmp_path, monkeypat
     monkeypatch.setattr(cli, "on_windows", lambda: True)
     assert cli.main(["--db", str(tmp_path / "index.db"), "search", "--paths", "-c", "reddish"]) == 0
     sys.stdout.flush()
-    assert stdout.getvalue().decode("utf-8") == f"{pics / '日本 🙂.png'}\n"
+    assert stdout.getvalue().decode("utf-8") == f"{pics / '日本 🙂.png'}{os.linesep}"
     assert sys.stdout.encoding == "utf-8" and sys.stderr.encoding == "utf-8"
     assert sys.stderr.errors == "backslashreplace"  # a message must never crash on its way out
 
@@ -296,6 +298,7 @@ def test_gui_subcommand_starts_the_gui_with_the_chosen_index(run, monkeypatch, t
     assert started == [{"db_path": tmp_path / "index.db", "device": "cpu", "profile": None}]
 
 
+@posix_only("the TUI is Linux-only; Windows refuses it")
 def test_tui_without_the_extra_explains_what_to_install(run, monkeypatch):
     for name in list(sys.modules):
         if name == "shotsearch.tui" or name.startswith("shotsearch.tui."):
@@ -308,6 +311,7 @@ def test_tui_without_the_extra_explains_what_to_install(run, monkeypatch):
     assert err.startswith("shotsearch: error: the TUI needs Textual") and "uv sync --extra tui" in err
 
 
+@posix_only("the TUI is Linux-only; Windows refuses it")
 def test_tui_subcommand_starts_the_tui_with_the_chosen_index(run, monkeypatch, tmp_path):
     tui = pytest.importorskip("shotsearch.tui")
     started = []

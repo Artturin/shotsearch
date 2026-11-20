@@ -1,5 +1,6 @@
 """Planning and the database layer: what an index run would do, with no models involved."""
 import os
+import sys
 import threading
 import time
 
@@ -51,7 +52,8 @@ def test_default_db_matches_readme(monkeypatch, tmp_path):
 
 
 def test_readonly_connect_with_uri_characters_in_path(tmp_path):
-    db = tmp_path / "a#b?c%20d" / "index.db"
+    # Windows forbids "?" in a file name; there it is percent-encoded, which must stay as it is too
+    db = tmp_path / ("a#b?c%20d" if sys.platform != "win32" else "a#b%3Fc%20d") / "index.db"
     coredb.connect(db).close()
     con = coredb.connect(db, readonly=True)
     assert con.execute("SELECT count(*) FROM files").fetchone()[0] == 0

@@ -1,5 +1,6 @@
 """Profiles: separate indexes with their own, or the default profile's, categories and settings."""
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -156,7 +157,7 @@ def test_which_index_is_used(dirs, open_profile, tmp_path, monkeypatch):
 def test_broken_profile_config_is_reported_when_opening(dirs, stubs):
     create_profile("work")
     (dirs[0] / "profiles" / "work" / "config.json").write_text("{broken")
-    with pytest.raises(SettingsError, match="work/config.json"):
+    with pytest.raises(SettingsError, match=re.escape(str(Path("work/config.json")))):
         ShotSearch(models=stubs.manager(), profile=resolve_profile("work"))
 
 

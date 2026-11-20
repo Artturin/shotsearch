@@ -1,5 +1,7 @@
 """The Qt frontend under QT_QPA_PLATFORM=offscreen (set in conftest), with stub models."""
+import html
 import json
+import sys
 import threading
 import time
 from pathlib import Path
@@ -1221,7 +1223,9 @@ def test_data_that_looks_like_html_is_shown_as_text(qtbot, app, pics, stubs, set
     from shotsearch.gui.plain import plain_tooltip
     from shotsearch.gui.settings_dialog import SettingsDialog
 
-    odd = make_image(pics / "<b>x</b>.png", "blue", (21, 21))
+    # Windows forbids < and > in a file name, but not an entity, which rich text would turn into "&"
+    name = "<b>x</b>.png" if sys.platform != "win32" else "&amp;x.png"
+    odd = make_image(pics / name, "blue", (21, 21))
     stubs.ocr.texts[(21, 21)] = "<i>italic?</i>"
     app.index(IndexOptions(paths=[pics]))
     window = MainWindow(app, settings)
@@ -1230,7 +1234,7 @@ def test_data_that_looks_like_html_is_shown_as_text(qtbot, app, pics, stubs, set
     qtbot.waitExposed(window)
     search(qtbot, window, "italic", SearchMode.TEXT, expect=1)
     tooltip = window.results_model.index(0).data(Qt.ItemDataRole.ToolTipRole)
-    assert "&lt;b&gt;x&lt;/b&gt;.png" in tooltip and "<b>" not in tooltip  # escaped
+    assert html.escape(name, quote=False) in tooltip and name not in tooltip  # escaped
     window.results_view.setCurrentIndex(window.results_model.index(0))
     qtbot.waitUntil(lambda: window.detail_pane.text_edit.toPlainText() == "<i>italic?</i>", timeout=WAIT)
     assert window.detail_pane.path_label.text() == str(odd)
