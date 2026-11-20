@@ -168,7 +168,8 @@ def describe_reembed(reembed: ReembedReport) -> list[str]:
         if reembed.missing:
             lines.append(f"  {len(reembed.missing)} image(s) are missing from disk and have no embedding now.")
         if reembed.errors:
-            lines.append(f"  {reembed.errors} image(s) could not be embedded.")
+            lines.append(f"  {reembed.errors} image(s) could not be embedded; they are listed as failed, "
+                         "and indexing with “Retry failed” tries them again.")
     elif reembed.unsettled:
         lines.append(f"Not switched yet: images kept being added while it ran. The {reembed.embedded} embedded "
                      f"so far are kept; run it again to finish. Search still uses {reembed.model_from}.")

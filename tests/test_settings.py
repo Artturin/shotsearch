@@ -327,6 +327,32 @@ def test_a_cancelled_reembed_returns_before_loading_the_model(app, pics, stubs):
     assert app.stats().model == DEFAULT_MODEL
 
 
+def test_an_image_that_fails_in_a_reembed_is_recorded_as_failed_and_can_be_retried(app, pics, monkeypatch):
+    """It has no embedding of the new model. Unrecorded, it silently dropped out of description search:
+    --retry-errors skipped it, and its unchanged size and mtime kept `index` from redoing it."""
+    from shotsearch.core import reembed as reembed_module
+    app.index(opts(pics))
+    green = str(pics / "green.png")
+    real_load = reembed_module.load_image
+
+    def load(path):
+        if str(path) == green:
+            raise OSError("the share went away")
+        return real_load(path)
+    monkeypatch.setattr(reembed_module, "load_image", load)
+    report = app.reembed(V2, batch_size=2, jobs=1)
+    assert report.applied and report.errors == 1
+    st = app.stats(with_errors=True)
+    assert st.errors == 1 and st.error_files == [(green, "OSError: the share went away")]
+    assert app.get_image(green).ocr_text == "green picture"  # its text is still there, found by text search
+    assert names(app.search(SearchQuery("green picture", SearchMode.TEXT))) == ["green.png"]
+
+    monkeypatch.setattr(reembed_module, "load_image", real_load)
+    assert app.index(opts(pics, retry_errors=True)).analysed == 1
+    assert app.stats().errors == 0 and embedding_sizes(app) == {10}
+    assert names(app.search(SearchQuery("green", SearchMode.SEMANTIC, limit=1))) == ["green.png"]
+
+
 def test_reembed_without_embeddings_is_not_needed(app):
     report = app.reembed(V2)
     assert not report.needed and not report.applied and report.model_from is None

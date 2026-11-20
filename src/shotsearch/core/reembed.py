@@ -162,6 +162,10 @@ def reembed(con, models: ModelManager, cats: dict[str, str], target: str, *, dry
                 con.execute("UPDATE files SET (category, category_score) = (SELECT r.category, r.category_score "
                             "FROM reembed r WHERE r.hash = files.hash) "
                             "WHERE hash IN (SELECT hash FROM reembed WHERE embedding IS NOT NULL)")
+                # Recorded as failed, or the image silently drops out of description search: an
+                # unchanged file is not analysed again, and --retry-errors looks for the error.
+                con.execute("UPDATE files SET error = (SELECT r.error FROM reembed r WHERE r.hash = files.hash) "
+                            "WHERE error IS NULL AND hash IN (SELECT hash FROM reembed WHERE error IS NOT NULL)")
                 set_meta(con, "embed_model", target)
                 set_meta(con, "categories", categories_fingerprint(cats))
                 con.execute("DELETE FROM reembed")

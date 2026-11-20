@@ -310,7 +310,8 @@ def cmd_reembed(app: ShotSearch, args):
         warn(f"{len(report.missing)} image(s) are missing from disk and have no embedding now; "
              f"`{PROG} index` drops them")
     if report.errors:
-        warn(f"{report.errors} image(s) could not be embedded; see them with `{PROG} reembed -n` after fixing")
+        warn(f"{report.errors} image(s) could not be embedded; see `{PROG} stats --errors`, "
+             f"retry with `{PROG} index --retry-errors`")
     return 0
 
 
