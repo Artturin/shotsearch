@@ -1,5 +1,6 @@
 """Shared fixtures: a stub embedder and OCR, so no test needs a network or a model download."""
 import os
+import sys
 import threading
 
 # Before anything imports Qt: GUI tests must never open windows on the real display.
@@ -10,6 +11,26 @@ import pytest
 from PIL import Image
 
 from shotsearch.core import ModelManager, ShotSearch
+
+# The TUI is not supported on Windows: its tests are not even imported there.
+collect_ignore = ["test_tui.py"] if sys.platform == "win32" else []
+
+
+def posix_only(reason: str):
+    """Skip a test of something only POSIX systems have; `reason` says what Windows does instead."""
+    return pytest.mark.skipif(sys.platform == "win32", reason=reason)
+
+
+def symlink_or_skip(link, target):
+    """`link.symlink_to(target)`, or skip the test on Windows, where creating a symlink needs
+    Developer Mode or an administrator."""
+    try:
+        link.symlink_to(target)
+    except OSError:
+        if sys.platform != "win32":
+            raise
+        pytest.skip("creating symlinks is not allowed here (Windows without Developer Mode)")
+
 
 COLOURS = {"red": (255, 0, 0), "green": (0, 255, 0), "blue": (0, 0, 255)}
 DIM = 8

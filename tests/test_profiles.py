@@ -159,9 +159,10 @@ def test_settings_fall_back_per_key_but_locations_never(dirs, open_profile, tmp_
     assert work.settings() == Settings("m1", "cpu", {"x": 1})  # all inherited; no db, no folders
     assert work.folders() == []
 
-    write_json(work.settings_path, {"device": "cuda", "folders": ["pics", "/abs/pics"]})
-    assert work.settings() == Settings("m1", "cuda", {"x": 1}, folders=("pics", "/abs/pics"))
-    assert [str(f) for f in work.folders()] == [str(work.settings_path.parent / "pics"), "/abs/pics"]
+    absolute = str(tmp_path / "abs" / "pics")  # a drive letter too on Windows
+    write_json(work.settings_path, {"device": "cuda", "folders": ["pics", absolute]})
+    assert work.settings() == Settings("m1", "cuda", {"x": 1}, folders=("pics", absolute))
+    assert [str(f) for f in work.folders()] == [str(work.settings_path.parent / "pics"), absolute]
     assert open_profile().settings().device == "cpu"
 
     write_json(config / "config.json", {"embedding_model": "m2", "device": "cpu"})

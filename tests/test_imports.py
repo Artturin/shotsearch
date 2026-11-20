@@ -14,7 +14,7 @@ def imported_modules(package: str) -> dict[str, set[str]]:
     out = {}
     for file in sorted((PACKAGE / package).glob("*.py")):
         names = set()
-        for node in ast.walk(ast.parse(file.read_text())):
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
                 names |= {a.name for a in node.names}
             elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
@@ -41,7 +41,7 @@ def test_frontends_keep_to_their_own_dependencies(package, forbidden):
 
 def test_cli_imports_frontends_only_lazily():
     for file in (PACKAGE / "cli").glob("*.py"):
-        for node in ast.parse(file.read_text()).body:  # module level only
+        for node in ast.parse(file.read_text(encoding="utf-8")).body:  # module level only
             if isinstance(node, ast.Import | ast.ImportFrom):
                 names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
                 assert not any(n.startswith(("shotsearch.gui", "shotsearch.tui", "PySide6", "textual"))

@@ -4,7 +4,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from conftest import StubEmbedder, make_image
+from conftest import StubEmbedder, make_image, posix_only
 from test_core import dump, names, opts
 
 from shotsearch import cli
@@ -719,6 +719,7 @@ def test_a_failed_write_leaves_the_old_file(app, monkeypatch, which):
     assert [p.name for p in path.parent.iterdir() if p.name.endswith(".tmp")] == []  # no leftovers
 
 
+@posix_only("Windows keeps only a read-only flag, not permission bits")
 def test_writing_keeps_the_file_permissions(app):
     import os
     import stat

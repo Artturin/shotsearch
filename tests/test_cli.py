@@ -3,7 +3,7 @@ import json
 import sys
 
 import pytest
-from conftest import CATEGORIES, make_image
+from conftest import CATEGORIES, make_image, posix_only
 
 from shotsearch import cli
 
@@ -201,11 +201,13 @@ def test_errors_exit_with_a_message_not_a_traceback(run, pics, tmp_path):
         "`shotsearch reembed --model other/model`, or start a new index with --db.\n")
 
 
+@posix_only("`pick` is not supported on Windows")
 def test_pick_without_fzf(run, monkeypatch):
     monkeypatch.setattr(cli, "fzf_available", lambda: False)
     assert run("pick", "x") == (2, "", "shotsearch: error: fzf is not installed\n")
 
 
+@posix_only("`pick` is not supported on Windows")
 def test_pick_pipes_results_through_fzf(run, pics, monkeypatch):
     run("index", pics)
     seen = {}

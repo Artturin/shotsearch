@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import CATEGORIES, make_image
+from conftest import CATEGORIES, make_image, posix_only, symlink_or_skip
 from PIL import Image
 
 import shotsearch.core
@@ -188,6 +188,7 @@ def test_changed_content_that_cannot_be_read_is_recorded_as_an_error(app, pics, 
     assert app.get_image(pics / "green.png").error == "OSError: Host is down"
 
 
+@posix_only("Windows names are UTF-16: no name is undecodable")
 def test_a_file_name_that_is_not_utf8_is_skipped_with_a_warning(app, pics):
     # Linux allows any bytes in a name; SQLite text must be UTF-8, so the path can't be stored.
     import os
@@ -263,7 +264,7 @@ def test_symlinked_files_can_be_looked_up(app, pics, tmp_path, monkeypatch):
     """The index keeps a symlinked file under the link's path; looking it up must not resolve it away."""
     from shotsearch.common.overview import lookup
     real = make_image(tmp_path / "elsewhere" / "real.png", "blue", (50, 50))
-    (pics / "link.png").symlink_to(real)
+    symlink_or_skip(pics / "link.png", real)
     app.index(opts(pics))
     link = str(pics / "link.png")
     assert link in [r.path for r in app.search(SearchQuery("blue", SearchMode.SEMANTIC, limit=10))]
@@ -272,7 +273,7 @@ def test_symlinked_files_can_be_looked_up(app, pics, tmp_path, monkeypatch):
     monkeypatch.chdir(pics)
     assert app.get_image("link.png").path == link  # relative, as typed on the command line
     assert app.get_image(pics / "green.png").path == str(pics / "green.png")
-    (tmp_path / "alias.png").symlink_to(pics / "green.png")  # a link to a file indexed under its real name
+    symlink_or_skip(tmp_path / "alias.png", pics / "green.png")  # a link to a file indexed under its real name
     assert app.get_image(tmp_path / "alias.png").path == str(pics / "green.png")
     with pytest.raises(NotIndexedError):
         app.get_image(real)  # the link's target was never indexed itself
@@ -886,7 +887,7 @@ def test_core_does_not_print_exit_parse_arguments_or_import_a_ui():
     files = sorted(Path(shotsearch.core.__file__).parent.glob("*.py"))
     assert len(files) >= 8
     for file in files:
-        for node in ast.walk(ast.parse(file.read_text())):
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
             where = f"{file.name}:{getattr(node, 'lineno', '?')}"
             if isinstance(node, ast.Import):
                 imported = [a.name for a in node.names]
