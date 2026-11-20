@@ -20,8 +20,19 @@ SIZE = (140, 45)
 
 
 def drive(scenario):
-    """Run an async test body to completion (no async pytest plugin needed)."""
+    """Run an async test body to completion (no async pytest plugin needed), then wait for the task
+    threads it started: the fixtures close the index after the test, which is safe only once no
+    thread can be in a query on it (the app itself leaves an index open at exit while tasks run)."""
     asyncio.run(scenario())
+    join_task_threads()
+
+
+def join_task_threads(timeout=10.0):
+    import threading
+    for thread in threading.enumerate():
+        if thread.name.startswith("shotsearch-"):
+            thread.join(timeout)
+            assert not thread.is_alive(), f"{thread.name} still running"
 
 
 async def until(pilot, condition, timeout=5.0):
@@ -867,6 +878,46 @@ def test_switching_profile_does_not_wait_for_a_model_load(indexed, pics, monkeyp
     finally:
         for core in opened:
             core.close()
+
+
+def test_quitting_does_not_wait_for_a_model_load(indexed, monkeypatch):
+    """Task threads came from asyncio's default executor, which asyncio.run joins on the way out: after
+    `q` the terminal was restored but the shell prompt only came back once the model had loaded."""
+    import threading as _threading
+    import time
+
+    from conftest import StubEmbedder
+
+    loading, release = _threading.Event(), _threading.Event()
+    original_init = StubEmbedder.__init__
+
+    def slow_init(self, *args, **kwargs):
+        loading.set()
+        release.wait(10)
+        original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(StubEmbedder, "__init__", slow_init)
+    app = ShotSearchApp(indexed)
+    quit_at = []
+
+    def start_search():
+        app.main.query_one("#query", Input).value = "something red"
+        app.main.search()  # hybrid: the first search loads the model
+        app.set_interval(0.02, quit_once_loading)
+
+    def quit_once_loading():
+        if loading.is_set() and not quit_at:
+            quit_at.append(time.monotonic())
+            app.exit()
+
+    app.call_later(lambda: app.set_timer(0.2, start_search))
+    try:
+        app.run(headless=True, size=SIZE)
+        assert quit_at and time.monotonic() - quit_at[0] < 2
+        assert app.tasks_left_running()  # so the index was left open for the process ending to release
+    finally:
+        release.set()
+        join_task_threads()
 
 
 def test_quitting_while_a_task_runs_leaves_its_index_open(indexed, pics, monkeypatch):
