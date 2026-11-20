@@ -127,8 +127,9 @@ class StageProgress:
             return
         if self.progress is None:
             self.progress = Progress(event.total, self.label)
-        if event.current:
-            self.progress.step(event.path)
+        self.progress.total = event.total  # a re-embed's grows when images are indexed meanwhile
+        if event.current > self.progress.n:  # not for an event that only reports the new total
+            self.progress.advance(event.current, event.path)
 
     def done(self):
         if self.progress:

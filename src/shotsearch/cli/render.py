@@ -79,7 +79,11 @@ class Progress:
         self.start = time.monotonic()
 
     def step(self, what: str = ""):
-        self.n += 1
+        self.advance(self.n + 1, what)
+
+    def advance(self, n: int, what: str = ""):
+        """`n` done so far (`total` may have changed meanwhile)."""
+        self.n = n
         if self.tty:
             rate = self.n / max(time.monotonic() - self.start, 1e-6)
             line = f"{self.label} {self.n}/{self.total} ({rate:.1f}/s) {tilde(what)}"

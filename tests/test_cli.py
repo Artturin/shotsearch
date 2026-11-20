@@ -305,3 +305,17 @@ def test_the_progress_line_fits_the_terminal_with_wide_characters(tty_progress):
     for line in lines:
         assert _cells(line) == 39, line  # one short of the edge, padded over the previous line
     assert lines[1].startswith("analysing 2/3") and "/pics/짧은" in lines[1]
+
+
+def test_the_reembed_progress_counts_images_indexed_while_it_ran_once(tty_progress, monkeypatch):
+    """A catch-up round reports the grown total with the count so far; that is not another image."""
+    from shotsearch.core import ProgressEvent, Stage
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    progress = cli.StageProgress(Stage.REEMBED, "embedding")
+    for event in [ProgressEvent(Stage.REEMBED, current=0, total=2),
+                  ProgressEvent(Stage.REEMBED, current=1, total=2, path="/p/a.png"),
+                  ProgressEvent(Stage.REEMBED, current=2, total=2, path="/p/b.png"),
+                  ProgressEvent(Stage.REEMBED, current=2, total=3),  # one more was indexed meanwhile
+                  ProgressEvent(Stage.REEMBED, current=3, total=3, path="/p/c.png")]:
+        progress(event)
+    assert [line.split(" (")[0] for line in tty_progress()] == ["embedding 1/2", "embedding 2/2", "embedding 3/3"]
