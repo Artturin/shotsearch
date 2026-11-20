@@ -1,6 +1,7 @@
 """Terminal output for the CLI: colours, the progress line, the index plan."""
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import sys
@@ -28,6 +29,45 @@ def shown(text: str, *, newlines: bool = False, keep: str = "") -> str:
 EXIT_ERROR = 2  # as grep: 1 means "nothing found" (search, pick); argparse's usage errors are 2 too
 
 
+def on_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def use_utf8(stdout, stderr):
+    """Windows: write UTF-8 also where the output is redirected to a file or a pipe. Python writes
+    there in the ANSI code page (cp1252 and the like), which cannot hold most OCR text or file
+    names: `search --json x > out.json` would fail at the first CJK character. The console gets
+    UTF-8 already, and Python 3.15 makes it the default everywhere. A message that still cannot be
+    written (a lone surrogate) shows as \\x escapes instead of hiding the error it reports."""
+    if isinstance(stdout, io.TextIOWrapper):  # None without a console (pythonw)
+        stdout.reconfigure(encoding="utf-8")
+    if isinstance(stderr, io.TextIOWrapper):
+        stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
+def enable_vt(stream) -> bool:
+    """Windows: turn on escape codes (colours) for the console `stream` writes to. Windows Terminal
+    has them on already, the old console window only once asked. False if `stream` is not a
+    console or the console cannot."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    enable_virtual_terminal_processing = 0x0004
+    try:
+        handle = msvcrt.get_osfhandle(stream.fileno())
+    except (OSError, ValueError, AttributeError):
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    mode = wintypes.DWORD()
+    if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+        return False
+    if mode.value & enable_virtual_terminal_processing:
+        return True
+    return bool(kernel32.SetConsoleMode(handle, mode.value | enable_virtual_terminal_processing))
+
+
 def die(msg: str, code: int = EXIT_ERROR):
     print(f"{PROG}: error: {shown(msg, newlines=True)}", file=sys.stderr)
     sys.exit(code)
@@ -45,7 +85,8 @@ def tilde(p: str) -> str:
 
 class Style:
     def __init__(self, enabled: bool):
-        on = enabled and not os.environ.get("NO_COLOR")
+        """Colours if `enabled` (stdout is a terminal), unless NO_COLOR is set or the console can't."""
+        on = enabled and not os.environ.get("NO_COLOR") and (not on_windows() or enable_vt(sys.stdout))
         self.b = "\033[1m" if on else ""
         self.d = "\033[2m" if on else ""
         self.c = "\033[36m" if on else ""

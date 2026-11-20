@@ -210,6 +210,49 @@ def test_tui_and_pick_say_at_once_that_windows_is_not_supported(run, monkeypatch
     assert run(*argv) == (2, "", message)
 
 
+def test_windows_writes_utf8_where_output_is_redirected(run, tmp_path, monkeypatch):
+    """Redirected, Windows' stdout is in the ANSI code page (cp1252 and the like): a file name or
+    OCR text outside it, as in `shotsearch search --json x > out.json`, would raise."""
+    import io
+    pics = tmp_path / "pics"
+    make_image(pics / "日本 🙂.png", "red", (8, 8))
+    run("index", pics)
+    stdout, stderr = io.BytesIO(), io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(stdout, encoding="cp1252"))
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(stderr, encoding="cp1252"))
+    monkeypatch.setattr(cli, "on_windows", lambda: True)
+    assert cli.main(["--db", str(tmp_path / "index.db"), "search", "--paths", "-c", "reddish"]) == 0
+    sys.stdout.flush()
+    assert stdout.getvalue().decode("utf-8") == f"{pics / '日本 🙂.png'}\n"
+    assert sys.stdout.encoding == "utf-8" and sys.stderr.encoding == "utf-8"
+    assert sys.stderr.errors == "backslashreplace"  # a message must never crash on its way out
+
+
+def test_colours_on_windows_only_where_the_console_takes_them(monkeypatch):
+    """The old console window shows escape codes as text unless they are turned on first."""
+    from shotsearch.cli import render
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr(render, "on_windows", lambda: True)
+    monkeypatch.setattr(render, "enable_vt", lambda stream: False)
+    assert render.Style(True).b == ""
+    monkeypatch.setattr(render, "enable_vt", lambda stream: True)
+    assert render.Style(True).b == "\033[1m"
+    monkeypatch.setattr(render, "enable_vt", lambda stream: pytest.fail("not a terminal: nothing to turn on"))
+    assert render.Style(False).b == ""
+
+
+def test_a_closed_pipe_on_windows_may_be_einval():
+    import errno
+    einval = OSError(errno.EINVAL, "Invalid argument")
+    assert cli.closed_pipe(BrokenPipeError(), windows=False, stdout_tty=False)
+    assert cli.closed_pipe(einval, windows=True, stdout_tty=False)
+    assert not cli.closed_pipe(einval, windows=False, stdout_tty=False)
+    assert not cli.closed_pipe(einval, windows=True, stdout_tty=True)  # no pipe to have been closed
+    # Windows also gives EINVAL for a name it does not allow: that is a real error
+    assert not cli.closed_pipe(OSError(errno.EINVAL, "Invalid argument", "C:\\a?b.png"),
+                               windows=True, stdout_tty=False)
+
+
 @posix_only("`pick` is not supported on Windows")
 def test_pick_without_fzf(run, monkeypatch):
     monkeypatch.setattr(cli, "fzf_available", lambda: False)

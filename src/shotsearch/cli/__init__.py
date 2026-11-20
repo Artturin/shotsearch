@@ -15,13 +15,25 @@ not re-analysed.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import sys
 from pathlib import Path
 
 from shotsearch.cli.picker import fzf_available, pick
-from shotsearch.cli.render import Progress, Style, die, held_back_lines, print_plan, shown, tilde, warn
+from shotsearch.cli.render import (
+    Progress,
+    Style,
+    die,
+    held_back_lines,
+    on_windows,
+    print_plan,
+    shown,
+    tilde,
+    use_utf8,
+    warn,
+)
 from shotsearch.core import (
     DEFAULT_MODEL,
     DEFAULT_PROFILE,
@@ -210,10 +222,6 @@ def cmd_search(app: ShotSearch, args):
                 snip = snip.replace(HL_START, s.hl).replace(HL_END, s.hl_end)
                 print(f"     {s.d}{snip}{s.r}")
     return 0 if results else 1
-
-
-def on_windows() -> bool:
-    return sys.platform == "win32"
 
 
 def refuse_on_windows(command: str):
@@ -573,7 +581,18 @@ def build_parser():
     return ap
 
 
+def closed_pipe(e: OSError, windows: bool, stdout_tty: bool) -> bool:
+    """Whether `e` means that whoever reads stdout has gone, as `head -1` does after one line.
+    Windows can say so with EINVAL instead of a BrokenPipeError, but it also gives EINVAL for a file
+    name it does not allow: that error names the file, and is a real one."""
+    if isinstance(e, BrokenPipeError):
+        return True
+    return windows and e.errno == errno.EINVAL and e.filename is None and not stdout_tty
+
+
 def main(argv=None):
+    if on_windows():
+        use_utf8(sys.stdout, sys.stderr)
     args = build_parser().parse_args(argv)
 
     app = None
@@ -586,7 +605,9 @@ def main(argv=None):
     except KeyboardInterrupt:
         print(file=sys.stderr)
         return 130
-    except BrokenPipeError:  # e.g. `shotsearch search --paths x | head -1`
+    except OSError as e:  # e.g. `shotsearch search --paths x | head -1`
+        if not closed_pipe(e, on_windows(), sys.stdout is not None and sys.stdout.isatty()):
+            raise
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         return 141
