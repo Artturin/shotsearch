@@ -55,7 +55,9 @@ class SettingsDialog(QDialog):
         self._core = core
         self._runner = runner
         self._request = 0  # newest preview/apply; results of older ones are dropped
-        self._cancel: CancelToken | None = None
+        # The applies still running, by request: a late result of an earlier one must not drop the
+        # token of the one running now, and closing the window cancels them all.
+        self._cancels: dict[int, CancelToken] = {}
         self._ocr_choices: list[OcrModelChoice] = available_ocr_models()
         self.setWindowTitle("Settings")
         self.resize(720, 660)
@@ -319,12 +321,13 @@ class SettingsDialog(QDialog):
         cancel = CancelToken()
         if self._start(functools.partial(apply_settings, cancel=cancel), self._runner.write_pool, self.on_applied,
                        "Saving the settings…", with_progress=True):
-            self._cancel = cancel
+            self._cancels[self._request] = cancel
 
     @Slot()
     def on_cancel_clicked(self):
-        if self._cancel is not None:
-            self._cancel.cancel()
+        cancel = self._cancels.get(self._request)
+        if cancel is not None:
+            cancel.cancel()
             self.cancel_button.setEnabled(False)
             self.preview_edit.setPlainText("Cancelling…")
 
@@ -338,7 +341,8 @@ class SettingsDialog(QDialog):
         elif event.stage is Stage.REEMBED:
             self.progress_bar.setRange(0, max(event.total, 1))
             self.progress_bar.setValue(event.current)
-            if self._cancel is not None and not self._cancel.cancelled:
+            cancel = self._cancels.get(request)
+            if cancel is not None and not cancel.cancelled:
                 self.preview_edit.setPlainText(f"Embedding images with the new model: {event.current} of {event.total}")
 
     @Slot(int, object)
@@ -351,7 +355,7 @@ class SettingsDialog(QDialog):
 
     @Slot(int, object)
     def on_applied(self, request: int, outcome: SettingsOutcome):
-        self._cancel = None
+        self._cancels.pop(request, None)
         self.applied.emit(outcome)  # the file was written, whether or not this dialog is still open
         if request != self._request:
             return
@@ -363,7 +367,7 @@ class SettingsDialog(QDialog):
 
     @Slot(int, object)
     def on_task_failed(self, request: int, error: Exception):
-        self._cancel = None
+        self._cancels.pop(request, None)
         if request != self._request:
             return
         self._set_busy(False)
@@ -377,9 +381,9 @@ class SettingsDialog(QDialog):
         self._set_busy(False)
 
     def cancel(self):
-        """Stop a re-embed that is still running (the dialog or the window is closing)."""
-        if self._cancel is not None:
-            self._cancel.cancel()
+        """Stop the re-embeds that are still running (the dialog or the window is closing)."""
+        for cancel in self._cancels.values():
+            cancel.cancel()
 
     def set_core(self, core: ShotSearch):
         """Work on another index from now on (the window switched profile). What is still running for

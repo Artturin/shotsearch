@@ -41,7 +41,9 @@ class CategoriesDialog(QDialog):
         self._core = core
         self._runner = runner
         self._request = 0  # newest preview/apply; results of older ones are dropped
-        self._cancel: CancelToken | None = None
+        # The applies still running, by request: a late result of an earlier one must not drop the
+        # token of the one running now, and closing the window cancels them all.
+        self._cancels: dict[int, CancelToken] = {}
         self.setWindowTitle("Categories")
         self.resize(720, 560)
 
@@ -128,12 +130,12 @@ class CategoriesDialog(QDialog):
                        self.apply_button):
             widget.setEnabled(not busy)
 
-    def _start(self, fn, pool, slot, message: str):
+    def _start(self, fn, pool, slot, message: str) -> bool:
         try:
             categories = self.categories()
         except ValueError as e:
             self.preview_edit.setPlainText(str(e))
-            return
+            return False
         self._request += 1
         self._set_busy(True)
         self.preview_edit.setPlainText(message)
@@ -142,6 +144,8 @@ class CategoriesDialog(QDialog):
         task.signals.failed.connect(self.on_task_failed)
         if not self._runner.submit(task, pool):
             self._set_busy(False)
+            return False
+        return True
 
     # -- slots ---------------------------------------------------------------- #
 
@@ -169,9 +173,10 @@ class CategoriesDialog(QDialog):
 
     @Slot()
     def on_apply_clicked(self):
-        self._cancel = CancelToken()
-        self._start(functools.partial(apply_categories, cancel=self._cancel), self._runner.write_pool,
-                    self.on_applied, "Writing categories and re-labelling images…")
+        cancel = CancelToken()
+        if self._start(functools.partial(apply_categories, cancel=cancel), self._runner.write_pool,
+                       self.on_applied, "Writing categories and re-labelling images…"):
+            self._cancels[self._request] = cancel
 
     @Slot(int, object)
     def on_preview_ready(self, request: int, outcome: CategoriesOutcome):
@@ -182,7 +187,7 @@ class CategoriesDialog(QDialog):
 
     @Slot(int, object)
     def on_applied(self, request: int, outcome: CategoriesOutcome):
-        self._cancel = None
+        self._cancels.pop(request, None)
         self.applied.emit(outcome)  # the file and index did change, whether or not this dialog still cares
         if request != self._request:
             return
@@ -191,7 +196,7 @@ class CategoriesDialog(QDialog):
 
     @Slot(int, object)
     def on_task_failed(self, request: int, error: Exception):
-        self._cancel = None
+        self._cancels.pop(request, None)
         if request != self._request:
             return
         self._set_busy(False)
@@ -203,9 +208,9 @@ class CategoriesDialog(QDialog):
         self._set_busy(False)
 
     def cancel(self):
-        """Stop an apply that is still running (the window is closing)."""
-        if self._cancel is not None:
-            self._cancel.cancel()
+        """Stop the applies that are still running (the window is closing)."""
+        for cancel in self._cancels.values():
+            cancel.cancel()
 
     def set_core(self, core: ShotSearch):
         """Work on another index from now on (the window switched profile). What is still running for

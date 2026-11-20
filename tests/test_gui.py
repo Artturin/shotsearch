@@ -697,6 +697,61 @@ def test_closing_the_settings_dialog_cancels_a_running_reembed(qtbot, indexed_wi
     assert not dialog.is_busy()
 
 
+def test_a_late_result_of_an_earlier_apply_leaves_the_running_one_cancellable(qtbot, indexed_window, app,
+                                                                            monkeypatch):
+    v3 = "stub/model-v3"
+    started = {V2: threading.Event(), v3: threading.Event()}
+    release = {V2: threading.Event(), v3: threading.Event()}
+    original = StubEmbedder.images
+
+    def images(self, batch):
+        if self.name in started:
+            started[self.name].set()
+            release[self.name].wait(5)
+        return original(self, batch)
+    monkeypatch.setattr(StubEmbedder, "images", images)
+
+    dialog = settings_dialog(indexed_window, app)
+    dialog.model_combo.setCurrentText(V2)
+    qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)  # A
+    qtbot.waitUntil(started[V2].is_set, timeout=WAIT)
+    dialog.reject()  # cancels A; it ends once the model call returns
+    dialog.reload()  # opened again: B queues behind A on the write pool
+    dialog.model_combo.setCurrentText(v3)
+    qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
+    with qtbot.waitSignal(dialog.applied, timeout=WAIT):  # A's result arrives while B waits
+        release[V2].set()
+    qtbot.waitUntil(started[v3].is_set, timeout=WAIT)
+    with qtbot.waitSignal(dialog.applied, timeout=WAIT) as done:
+        qtbot.mouseClick(dialog.cancel_button, Qt.MouseButton.LeftButton)
+        release[v3].set()
+    assert done.args[0].reembed.cancelled and app.stats().model == DEFAULT_MODEL
+
+
+def test_closing_the_window_cancels_a_categories_apply_after_an_invalid_one(qtbot, indexed_window, app,
+                                                                          monkeypatch):
+    started, release, seen = threading.Event(), threading.Event(), []
+
+    def apply_categories(core, categories, cancel):
+        started.set()
+        release.wait(5)
+        seen.append(cancel.cancelled)
+        raise RuntimeError("stopped")
+    monkeypatch.setattr("shotsearch.gui.categories_dialog.apply_categories", apply_categories)
+    dialog = CategoriesDialog(app, indexed_window.runner, indexed_window)
+    qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(started.is_set, timeout=WAIT)
+    dialog.reject()  # closing doesn't undo an apply: it keeps running
+    dialog.reload()
+    set_rows(dialog, {})
+    qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)  # refused: nothing starts
+    assert dialog.preview_edit.toPlainText() == "At least one category is needed."
+    dialog.cancel()  # what closing the window does
+    release.set()
+    qtbot.waitUntil(lambda: bool(seen), timeout=WAIT)
+    assert seen == [True]
+
+
 def test_settings_action_opens_the_dialog(qtbot, indexed_window):
     w = indexed_window
     assert w.settings_action.shortcut() == QKeySequence("Ctrl+,")
