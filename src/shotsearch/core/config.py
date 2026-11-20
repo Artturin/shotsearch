@@ -119,7 +119,10 @@ def write_text_atomic(path: Path, text: str):
     import uuid
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)  # 0o666 & ~umask, as open() does
+    # 0o666 & ~umask, as open() does. O_BINARY (Windows only): else the C runtime turns each \n,
+    # already \r\n from the text layer below, into \r\r\n
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(tmp, flags, 0o666)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)

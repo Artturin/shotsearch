@@ -755,6 +755,22 @@ def test_replacing_a_file_another_program_holds_is_retried_on_windows_only(tmp_p
     assert 0.9 <= sum(slept) <= 1.1 and dst.read_text() == "new"
 
 
+def test_settings_are_written_through_a_binary_descriptor(app, monkeypatch):
+    """On Windows os.open() gives a text-mode descriptor unless asked for O_BINARY: the C runtime
+    then turns each \\n, already \\r\\n from Python's text layer, into \\r\\r\\n."""
+    import os
+    real_open, flags = os.open, []
+    monkeypatch.setattr(os, "O_BINARY", 0x40000000, raising=False)  # Linux has none: a stand-in
+
+    def recording_open(path, flag, *args):
+        flags.append(flag)
+        return real_open(path, flag & ~0x40000000, *args)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    app.write_settings(Settings(device="cpu"))
+    assert flags and flags[0] & os.O_WRONLY and flags[0] & 0x40000000
+
+
 @posix_only("Windows keeps only a read-only flag, not permission bits")
 def test_writing_keeps_the_file_permissions(app):
     import os
