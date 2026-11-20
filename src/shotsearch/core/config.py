@@ -93,6 +93,25 @@ def backup_broken(path: Path) -> Path:
     return target
 
 
+REPLACE_PATIENCE = 1.0  # seconds Windows keeps trying to replace a file another program holds
+
+
+def replace_file(src: Path, dst: Path, platform: str = sys.platform, replace=None, sleep=None):
+    """`os.replace(src, dst)`. Windows cannot replace a file that another program has open (an
+    editor, a virus scanner, the search indexer) until it lets go, so there PermissionError is
+    retried for REPLACE_PATIENCE seconds. Elsewhere it is final."""
+    import time
+    replace, sleep = replace or os.replace, sleep or time.sleep
+    if platform == "win32":
+        step = 0.05
+        for _ in range(round(REPLACE_PATIENCE / step)):
+            try:
+                return replace(src, dst)
+            except PermissionError:
+                sleep(step)
+    return replace(src, dst)
+
+
 def write_text_atomic(path: Path, text: str):
     """Replace `path` with `text` all at once: a crash or a full disk leaves the old file, never a
     truncated one. The file keeps its permissions; a new one gets the usual ones (umask)."""
@@ -108,7 +127,7 @@ def write_text_atomic(path: Path, text: str):
             os.fsync(f.fileno())
         if path.exists():
             os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

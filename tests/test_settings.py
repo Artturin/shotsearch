@@ -720,6 +720,41 @@ def test_a_failed_write_leaves_the_old_file(app, monkeypatch, which):
     assert [p.name for p in path.parent.iterdir() if p.name.endswith(".tmp")] == []  # no leftovers
 
 
+def test_replacing_a_file_another_program_holds_is_retried_on_windows_only(tmp_path):
+    """Windows cannot replace a file another program has open (an editor, a virus scanner)
+    until it lets go: retry for about a second. Elsewhere PermissionError is final."""
+    import os
+
+    from shotsearch.core.config import replace_file
+    tries, slept = [], []
+
+    def busy(times):
+        def replace(src, dst):
+            tries.append(dst)
+            if len(tries) <= times:
+                raise PermissionError(13, "The process cannot access the file because it is being used")
+            os.replace(src, dst)
+        return replace
+
+    src, dst = tmp_path / "new", tmp_path / "old"
+    src.write_text("new")
+    dst.write_text("old")
+    replace_file(src, dst, "win32", replace=busy(2), sleep=slept.append)
+    assert dst.read_text() == "new" and len(tries) == 3
+
+    tries.clear()
+    src.write_text("newer")
+    with pytest.raises(PermissionError):
+        replace_file(src, dst, "linux", replace=busy(2), sleep=slept.append)
+    assert len(tries) == 1
+
+    tries.clear()
+    slept.clear()
+    with pytest.raises(PermissionError):  # still held after the time is up
+        replace_file(src, dst, "win32", replace=busy(1000), sleep=slept.append)
+    assert 0.9 <= sum(slept) <= 1.1 and dst.read_text() == "new"
+
+
 @posix_only("Windows keeps only a read-only flag, not permission bits")
 def test_writing_keeps_the_file_permissions(app):
     import os
