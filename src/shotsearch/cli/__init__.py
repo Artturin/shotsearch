@@ -212,7 +212,18 @@ def cmd_search(app: ShotSearch, args):
     return 0 if results else 1
 
 
+def on_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def refuse_on_windows(command: str):
+    """The TUI and `pick` are not supported on Windows: say so at once instead of failing on the way."""
+    if on_windows():
+        die(f"`{PROG} {command}` is not supported on Windows; use `{PROG} gui` or `{PROG} search`")
+
+
 def cmd_pick(app: ShotSearch, args):
+    refuse_on_windows("pick")
     if not fzf_available():
         die("fzf is not installed")
     results = run_search(app, args)
@@ -389,6 +400,7 @@ def cmd_gui(_app: ShotSearch, args):
 
 
 def cmd_tui(_app: ShotSearch, args):
+    refuse_on_windows("tui")
     try:
         # importing it asks the terminal what graphics it supports: must happen before the app starts
         from shotsearch.tui import run

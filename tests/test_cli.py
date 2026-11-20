@@ -201,6 +201,15 @@ def test_errors_exit_with_a_message_not_a_traceback(run, pics, tmp_path):
         "`shotsearch reembed --model other/model`, or start a new index with --db.\n")
 
 
+@pytest.mark.parametrize("argv", [["tui"], ["pick", "x"]])
+def test_tui_and_pick_say_at_once_that_windows_is_not_supported(run, monkeypatch, argv):
+    monkeypatch.setattr(cli, "on_windows", lambda: True)
+    monkeypatch.setattr(cli, "fzf_available", lambda: True)  # refused even with fzf installed
+    message = (f"shotsearch: error: `shotsearch {argv[0]}` is not supported on Windows; "
+               "use `shotsearch gui` or `shotsearch search`\n")
+    assert run(*argv) == (2, "", message)
+
+
 @posix_only("`pick` is not supported on Windows")
 def test_pick_without_fzf(run, monkeypatch):
     monkeypatch.setattr(cli, "fzf_available", lambda: False)
