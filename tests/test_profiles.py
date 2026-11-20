@@ -127,6 +127,7 @@ def test_which_index_is_used(dirs, open_profile, tmp_path, monkeypatch):
     write_json(config / "profiles" / "work" / "config.json", {"db": "indexes/work.db"})
     assert open_profile("work").db_path == config / "profiles" / "work" / "indexes" / "work.db"  # relative to the file
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))  # what ~ means on Windows
     write_json(config / "profiles" / "work" / "config.json", {"db": "~/w.db"})
     assert open_profile("work").db_path == tmp_path / "home" / "w.db"
 

@@ -104,6 +104,7 @@ def test_remembering_a_folder_typed_another_way_adds_it_once(app, pics, tmp_path
     from shotsearch.core import IndexOptions
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what ~ means on Windows
     for typed in (pics, f"{pics}/", "~/pics", f"{pics}/sub/..", pics / "sub"):
         run_index(app, IndexOptions(paths=[typed], jobs=1), dry_run=False, remember=True, cancel=CancelToken())
     assert app.settings().folders == (str(pics.resolve()), str((pics / "sub").resolve()))
