@@ -79,6 +79,40 @@ def test_reader_of_missing_index_is_empty_and_creates_nothing(tmp_path):
     database.close_all()
 
 
+def test_a_reader_keeps_reading_an_empty_index_until_the_new_file_has_its_tables(tmp_path):
+    """SQLite creates the file when the first writer connects, before the schema is in it. A search
+    then (the first index run started meanwhile) failed with "no such table: files"."""
+    path = tmp_path / "index.db"
+    database = coredb.Database(path)
+    placeholder = database.reader()  # no file yet
+    path.touch()  # created, no tables yet
+    assert database.reader() is placeholder
+    assert database.reader().execute("SELECT count(*) FROM files").fetchone()[0] == 0
+    other_thread = []
+    t = threading.Thread(target=lambda: other_thread.append(
+        database.reader().execute("SELECT count(*) FROM files").fetchone()[0]))  # its first reader()
+    t.start()
+    t.join()
+    assert other_thread == [0]
+
+    database.writer()
+    reader = database.reader()
+    assert reader is not placeholder  # the index is there now
+    assert reader.execute("PRAGMA database_list").fetchone()[2] == str(path)
+    database.close_all()
+
+
+def test_a_new_index_gets_its_tables_all_at_once(tmp_path, monkeypatch):
+    """One transaction: a reader never sees `files` without `files_fts` (text search would fail)."""
+    path = tmp_path / "index.db"
+    monkeypatch.setattr(coredb, "SCHEMA", coredb.SCHEMA + "CREATE TABLE broken(;")
+    with pytest.raises(coredb.sqlite3.OperationalError):
+        coredb.connect(path)
+    con = coredb.sqlite3.connect(path)
+    assert con.execute("SELECT name FROM sqlite_master").fetchall() == []
+    con.close()
+
+
 def test_reader_cannot_write(tmp_path):
     database = coredb.Database(tmp_path / "index.db")
     database.writer()

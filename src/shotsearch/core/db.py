@@ -110,22 +110,38 @@ def connect(db_path: Path, readonly: bool = False) -> sqlite3.Connection:
     # check_same_thread=False only so Database.close_all() can close a connection from the
     # thread that shuts the application down; a connection is still used by one thread only.
     if readonly:
-        if not db_path.exists():
-            con = sqlite3.connect(":memory:", check_same_thread=False)  # behave like an empty index
-            con.executescript(SCHEMA)
-        else:
+        con = None
+        if db_path.exists():
             # as_uri() percent-encodes '#', '?' and '%', which would otherwise cut the path short
             con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, check_same_thread=False)
-        con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+            con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+            if not has_table(con, "files"):  # just created by a writer, which is adding the tables
+                con.close()
+                con = None
+        if con is None:
+            con = sqlite3.connect(":memory:", check_same_thread=False)  # behave like an empty index
+            con.executescript(SCHEMA)
+            con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
     else:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         con = sqlite3.connect(db_path, check_same_thread=False)
-        con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
-        con.execute("PRAGMA journal_mode=WAL")
-        con.executescript(SCHEMA)
-        _migrate(con)
+        try:
+            con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+            con.execute("PRAGMA journal_mode=WAL")
+            # One transaction, so a reader sees all of a new index's tables or none. Where they
+            # exist already, it only reads: it does not wait for another process's write.
+            con.executescript(f"BEGIN; {SCHEMA} COMMIT;")
+            _migrate(con)
+        except BaseException:
+            con.close()  # rolls back what the script had done
+            raise
     con.row_factory = sqlite3.Row
     return con
+
+
+def is_placeholder(con) -> bool:
+    """Whether `con` is the in-memory empty index `connect` hands out for a missing file."""
+    return con.execute("PRAGMA database_list").fetchone()[2] == ""
 
 
 def has_column(con, table: str, column: str) -> bool:
@@ -177,13 +193,16 @@ class Database:
         with self._lock:
             con = self._connections.get(key)
             if con is not None and key in self._placeholders and self.path.exists():
-                con.close()  # the index has been created since: switch to the real file
-                self._placeholders.discard(key)
-                con = None
+                real = connect(self.path, readonly=True)
+                if is_placeholder(real):  # the file is there, its tables not yet
+                    real.close()
+                else:  # the index has been created since: switch to the real file
+                    con.close()
+                    self._placeholders.discard(key)
+                    con = self._connections[key] = real
             if con is None:
-                existed = self.path.exists()
                 con = self._connections[key] = connect(self.path, readonly=True)
-                if not existed:
+                if is_placeholder(con):
                     self._placeholders.add(key)
             return con
 
