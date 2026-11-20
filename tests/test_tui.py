@@ -339,6 +339,26 @@ def test_search_modes_categories_and_errors(indexed):
     drive(scenario)
 
 
+def test_whole_words_searches_again_and_is_off_for_description_search(indexed):
+    from textual.widgets import Checkbox, Select
+
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            await until(pilot, lambda: app.overview is not None)
+            box = app.main.query_one("#whole-words", Checkbox)
+            await search(pilot, "pict", SearchMode.TEXT)  # inside "picture"
+            assert len(app.main.results.results) == 5
+            await pilot.click("#whole-words")  # searches at once
+            await until(pilot, lambda: static_text(app.main, "#hits") == "No matches")
+            assert box.value and app.main.current_query().whole_words
+            app.main.query_one("#mode", Select).value = SearchMode.SEMANTIC
+            await until(pilot, lambda: box.disabled)  # description search has no text to match
+            app.main.query_one("#mode", Select).value = SearchMode.HYBRID
+            await until(pilot, lambda: not box.disabled)
+    drive(scenario)
+
+
 def test_a_stale_search_result_is_ignored(indexed):
     from shotsearch.tui.workers import TaskFinished
 

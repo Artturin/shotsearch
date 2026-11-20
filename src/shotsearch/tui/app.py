@@ -14,7 +14,7 @@ from textual.containers import Horizontal, Vertical
 from textual.content import Content
 from textual.reactive import reactive
 from textual.screen import Screen
-from textual.widgets import Footer, Input, Select, Static
+from textual.widgets import Checkbox, Footer, Input, Select, Static
 
 from shotsearch.common.overview import Overview, load_overview, lookup
 from shotsearch.common.text import (
@@ -86,6 +86,9 @@ class MainScreen(Tasks, Screen):
             yield Input(placeholder="Search text in images, or describe what they show", id="query")
             yield Select([(label, mode) for label, mode, _ in MODES], value=SearchMode.HYBRID, allow_blank=False,
                          id="mode")
+            yield Checkbox("Whole words", id="whole-words",
+                           tooltip="Match text only where each word of the query is a whole word. "
+                                   "Otherwise Text also finds parts of words, Hybrid the starts of words.")
             yield Select([("All categories", ALL_CATEGORIES)], value=ALL_CATEGORIES, allow_blank=False, id="category")
             yield Input(value=str(DEFAULT_LIMIT), type="integer", id="limit")
         yield Static("", id="hits", markup=False)
@@ -119,7 +122,8 @@ class MainScreen(Tasks, Screen):
         return SearchQuery(text=self.query_one("#query", Input).value.strip(),
                            mode=mode if isinstance(mode, SearchMode) else SearchMode.HYBRID,
                            category=category if isinstance(category, str) and category else None,
-                           limit=max(1, int(limit)) if limit.strip().lstrip("-").isdigit() else DEFAULT_LIMIT)
+                           limit=max(1, int(limit)) if limit.strip().lstrip("-").isdigit() else DEFAULT_LIMIT,
+                           whole_words=self.query_one("#whole-words", Checkbox).value)
 
     def set_categories(self, categories: list[str]):
         """Refill the filter (after indexing or recategorizing), keeping the choice if it still exists.
@@ -158,7 +162,13 @@ class MainScreen(Tasks, Screen):
         self.results.focus()
 
     def on_select_changed(self, event: Select.Changed):
+        if event.select.id == "mode":  # description search has no text to match
+            self.query_one("#whole-words", Checkbox).disabled = event.value is SearchMode.SEMANTIC
         if not self._filling and self.has_query():  # the user picked another mode or category
+            self.search()
+
+    def on_checkbox_changed(self, event: Checkbox.Changed):
+        if self.has_query():
             self.search()
 
     def profile_changed(self):

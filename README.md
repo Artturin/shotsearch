@@ -252,9 +252,9 @@ the one-letter keys below work. The footer lists the keys of the current screen.
 | `!` | anything that was printed or warned about while the TUI ran |
 | `Esc` / `q` | back / quit |
 
-The mode (hybrid, text, description), the category filter and the result
-limit sit next to the search field (Tab to reach them). Changing the mode or
-the category searches again.
+The mode (hybrid, text, description), "Whole words" (see `-w` above), the
+category filter and the result limit sit next to the search field (Tab to reach
+them). Changing any of the first three searches again.
 
 Images use [textual-image](https://github.com/lnqs/textual-image): the kitty
 graphics protocol in kitty, Sixel where the terminal supports it, coloured
