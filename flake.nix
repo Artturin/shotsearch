@@ -34,8 +34,9 @@
             # https://docs.astral.sh/uv/concepts/python-versions/#requesting-a-version
             python --version | cut --delimiter=' ' --fields=2 > .python-version
 
-            # Init things but don't update deps
-            uv sync --frozen
+            # Init things but don't update deps.
+            # torch: the CPU build, or `SHOTSEARCH_TORCH=rocm nix develop` for the ROCm (AMD GPU) one.
+            uv sync --frozen --extra "''${SHOTSEARCH_TORCH:-cpu}"
             source ".venv/bin/activate"
           '';
           env = {

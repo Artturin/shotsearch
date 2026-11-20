@@ -80,7 +80,9 @@ class Embedder:
             from transformers import AutoImageProcessor, AutoModel, AutoTokenizer
             from transformers.utils import logging as hf_logging
         except ImportError as e:
-            raise MissingDependencyError("embeddings", "torch and transformers are needed for embeddings") from e
+            raise MissingDependencyError(
+                "embeddings", "torch and transformers are needed for embeddings: install the `cpu` or `rocm` extra",
+            ) from e
         if device == "auto":
             device = "cuda" if torch.cuda.is_available() else "cpu"
         self.torch, self.device, self.name = torch, device, model_name

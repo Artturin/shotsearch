@@ -16,28 +16,41 @@ Dependencies are managed with [uv](https://docs.astral.sh/uv/) (`pyproject.toml`
 Python 3.12 or newer (textual-image, used by the TUI, needs it).
 
 ```sh
-nix develop               # NixOS: provides uv, Python and native libs (also Qt's), then runs `uv sync`
+nix develop               # NixOS: provides uv, Python and native libs (also Qt's), then runs `uv sync --extra cpu`
+SHOTSEARCH_TORCH=rocm nix develop   # ... the same with the ROCm torch (AMD GPUs)
 # elsewhere:
-uv sync                   # creates .venv; first run: also commit the generated uv.lock
-uv sync --extra heic      # optional HEIC/HEIF support
-uv sync --extra gui       # optional: the Qt GUI (PySide6-Essentials)
-uv sync --extra tui       # optional: the terminal UI (Textual + textual-image)
+uv sync --extra cpu       # creates .venv; first run: also commit the generated uv.lock
+uv sync --extra rocm      # ... or with the ROCm torch instead of the CPU one
+uv sync --extra cpu --extra heic   # optional HEIC/HEIF support
+uv sync --extra cpu --extra gui    # optional: the Qt GUI (PySide6-Essentials)
+uv sync --extra cpu --extra tui    # optional: the terminal UI (Textual + textual-image)
 uv run shotsearch --help
 uv run pytest             # tests (no models, network or display needed)
 uv run ty check           # type check (`uv check` does the same with a ty that uv picks)
-uv tool install .         # optional: put `shotsearch` on your PATH
-uv tool install '.[gui]'  # ... or with the GUI (or '.[tui]', or '.[gui,tui]')
+uv tool install '.[cpu]'      # optional: put `shotsearch` on your PATH
+uv tool install '.[cpu,gui]'  # ... or with the GUI (or '.[cpu,tui]', or '.[cpu,gui,tui]'; `rocm` for `cpu`)
 ```
+
+`uv sync` installs only the extras it is given, so name them all each time.
+torch is in exactly one of the `cpu` and `rocm` extras, and they can't be
+combined; without either, embeddings (and so indexing and semantic search)
+are unavailable.
 
 A plain `uv sync` installs the `dev` group, which includes PySide6, pytest-qt,
 Textual and textual-image so the GUI and TUI tests run. `uv sync --no-dev` (or
-`uv tool install .`) gives the lean CLI without either.
+`uv tool install`) gives the lean CLI without either.
 
-torch comes from PyTorch's CPU-only index (set in `pyproject.toml`), which
-avoids several GB of GPU libraries. A GPU build gains little for indexing: OCR
-is ~95% of the time and most of that is CPU-side pre- and post-processing.
-Measured on a Radeon RX 9060 XT with the ROCm 7.2 build (6.7 GB) and RapidOCR's
-torch engine on the GPU: 70-76 s instead of 81-83 s for 65 images.
+The `cpu` extra takes torch from PyTorch's CPU-only index, which avoids several
+GB of GPU libraries (PyPI's default wheel bundles CUDA). The `rocm` extra takes
+`torch==2.14.1+rocm7.2`, the newest self-contained ROCm build: the 2.15 ones
+depend on the ROCm SDK for every AMD GPU architecture, 15-25 GB. ROCm torch
+still calls the GPU `cuda`, so use `--device cuda` (or `auto`) with it.
+Switching between the CPU and GPU doesn't need re-indexing.
+
+A GPU build gains little for indexing: OCR is ~95% of the time and most of that
+is CPU-side pre- and post-processing. Measured on a Radeon RX 9060 XT with the
+ROCm 7.2 build (6.7 GB) and RapidOCR's torch engine on the GPU: 70-76 s instead
+of 81-83 s for 65 images.
 
 
 ```sh

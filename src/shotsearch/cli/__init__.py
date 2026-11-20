@@ -75,7 +75,8 @@ def error_message(e: ShotsearchError) -> str:
     if isinstance(e, MissingDependencyError):
         if e.component == "ocr":
             return "rapidocr is not installed (pip install rapidocr onnxruntime)"
-        return "torch and transformers are needed for embeddings (or use `search -t`)"
+        return ("torch and transformers are needed for embeddings: install the `cpu` or `rocm` extra, "
+                "e.g. `uv sync --extra cpu` (or use `search -t`)")
     return str(e)
 
 
