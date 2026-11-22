@@ -928,3 +928,12 @@ def test_core_does_not_print_exit_parse_arguments_or_import_a_ui():
                 assert func not in {"print", "input", "sys.exit", "exit", "quit", "os._exit"}, f"{where} calls {func}"
             if isinstance(node, ast.Raise) and node.exc is not None:
                 assert "SystemExit" not in ast.unparse(node.exc), f"{where} raises SystemExit"
+
+
+def test_excluded_entries_are_removed_even_when_missing_ones_are_kept(app, pics):
+    app.index(opts(pics))
+    assert app.stats().total == 5
+    report = app.index(opts(pics, exclude=[pics / "sub"], keep_missing=True))
+    assert [Path(p).name for _, p in report.plan.excluded] == ["red3.png"]
+    assert app.stats().total == 4
+    assert (pics / "sub" / "red3.png").exists()  # only the index entry goes

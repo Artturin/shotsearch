@@ -195,11 +195,12 @@ def test_init_categories_in_a_profile_starts_from_what_it_inherits(dirs, open_pr
 def test_settings_fall_back_per_key_but_locations_never(dirs, open_profile, tmp_path):
     config, _ = dirs
     write_json(config / "config.json", {"embedding_model": "m1", "device": "cpu", "ocr": {"x": 1},
-                                        "db": str(tmp_path / "default.db"), "folders": ["/default/pics"]})
+                                        "db": str(tmp_path / "default.db"), "folders": ["/default/pics"],
+                                        "exclude": ["/default/pics/raw"]})
     create_profile("work")
     work = open_profile("work")
-    assert work.settings() == Settings("m1", "cpu", {"x": 1})  # all inherited; no db, no folders
-    assert work.folders() == []
+    assert work.settings() == Settings("m1", "cpu", {"x": 1})  # all inherited; no db, folders or exclude
+    assert work.folders() == [] and work.excluded() == []
 
     absolute = str(tmp_path / "abs" / "pics")  # a drive letter too on Windows
     write_json(work.settings_path, {"device": "cuda", "folders": ["pics", absolute]})
@@ -240,7 +241,8 @@ def test_default_profile_settings_file_can_hold_locations(dirs, open_profile, tm
     assert app.db_path != tmp_path / "x.db"
 
 
-@pytest.mark.parametrize("content", ['{"db": ""}', '{"db": 3}', '{"folders": "pics"}', '{"folders": [1]}'])
+@pytest.mark.parametrize("content", ['{"db": ""}', '{"db": 3}', '{"folders": "pics"}', '{"folders": [1]}',
+                                     '{"exclude": "raw"}', '{"exclude": [1]}', '{"exclude": [" "]}'])
 def test_invalid_locations(dirs, stubs, content):
     (dirs[0]).mkdir(parents=True)
     (dirs[0] / "config.json").write_text(content)

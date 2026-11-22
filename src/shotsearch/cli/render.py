@@ -163,6 +163,7 @@ def print_plan(plan: IndexPlan, dry_run: bool, keep_missing: bool, verbose: bool
         f"{plan.duplicates:6} duplicates (analysis copied)",
         f"{len(plan.touched):6} touched (same content, new mtime)",
         f"{len(plan.missing):6} missing from disk ({remove})",
+        *([f"{len(plan.excluded):6} in excluded folders (removed from index)"] if plan.excluded else []),
         f"{plan.unchanged:6} unchanged",
     ]
     lines += held_back_lines(plan.held_back)
@@ -178,6 +179,8 @@ def print_plan(plan: IndexPlan, dry_run: bool, keep_missing: bool, verbose: bool
             print(f"  copy     {tilde(str(it.path))}")
         for _, path in plan.missing:
             print(f"  missing  {tilde(path)}")
+        for _, path in plan.excluded:
+            print(f"  excluded {tilde(path)}")
         for h in plan.held_back:
             for _, path in h.entries:
                 print(f"  kept     {tilde(path)}")

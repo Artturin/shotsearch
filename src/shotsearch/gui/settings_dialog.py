@@ -115,11 +115,22 @@ class SettingsDialog(QDialog):
         folder_buttons.addWidget(self.add_folder_button)
         folder_buttons.addWidget(self.remove_folder_button)
         folder_buttons.addStretch(1)
+        self.excluded_list = QListWidget(self)
+        self.excluded_list.setToolTip("Folders inside the picture folders that indexing skips, with everything "
+                                      "below them; images already indexed there are removed from the index")
+        self.add_excluded_button = QPushButton("A&dd excluded…", self)
+        self.remove_excluded_button = QPushButton("Remo&ve", self)
+        excluded_buttons = QHBoxLayout()
+        excluded_buttons.addWidget(self.add_excluded_button)
+        excluded_buttons.addWidget(self.remove_excluded_button)
+        excluded_buttons.addStretch(1)
         locations = QWidget(self)
         locations_form = QFormLayout(locations)
         locations_form.addRow("&Index file", db_row)
         locations_form.addRow("&Folders", self.folders_list)
         locations_form.addRow("", folder_buttons)
+        locations_form.addRow("E&xcluded folders", self.excluded_list)
+        locations_form.addRow("", excluded_buttons)
 
         models_page = QWidget(self)
         models_layout = QVBoxLayout(models_page)
@@ -159,6 +170,8 @@ class SettingsDialog(QDialog):
         self.db_browse_button.clicked.connect(self.on_db_browse_clicked)
         self.add_folder_button.clicked.connect(self.on_add_folder_clicked)
         self.remove_folder_button.clicked.connect(self.on_remove_folder_clicked)
+        self.add_excluded_button.clicked.connect(self.on_add_excluded_clicked)
+        self.remove_excluded_button.clicked.connect(self.on_remove_excluded_clicked)
         self.button_box.rejected.connect(self.reject)
         self.finished.connect(self.on_dialog_finished)
         self.set_index_model(None)
@@ -187,6 +200,8 @@ class SettingsDialog(QDialog):
         self.db_edit.setText(settings.db or "")
         self.folders_list.clear()
         self.folders_list.addItems(list(settings.folders))
+        self.excluded_list.clear()
+        self.excluded_list.addItems(list(settings.exclude))
         ocr = dict(settings.ocr)
         version, size, lang = (ocr.get(f"Rec.{key}") for key in ("ocr_version", "model_type", "lang_type"))
         chosen = ocr_model_params(version, size, lang) if version and size and lang else None
@@ -222,8 +237,9 @@ class SettingsDialog(QDialog):
         if not device:
             raise ValueError("Choose a device (auto picks a GPU if there is one).")
         folders = tuple(self.folders_list.item(row).text() for row in range(self.folders_list.count()))
+        exclude = tuple(self.excluded_list.item(row).text() for row in range(self.excluded_list.count()))
         return Settings(embedding_model=self.model_combo.currentText().strip() or None, device=device, ocr=ocr,
-                        db=self.db_edit.text().strip() or None, folders=folders)
+                        db=self.db_edit.text().strip() or None, folders=folders, exclude=exclude)
 
     def is_busy(self) -> bool:
         return not self.apply_button.isEnabled()
@@ -231,7 +247,8 @@ class SettingsDialog(QDialog):
     def _set_busy(self, busy: bool, cancellable: bool = False):
         for widget in (self.model_combo, self.device_combo, self.ocr_version_combo, self.ocr_extra_edit,
                        self.db_edit, self.db_browse_button, self.folders_list, self.add_folder_button,
-                       self.remove_folder_button, self.preview_button, self.apply_button):
+                       self.remove_folder_button, self.excluded_list, self.add_excluded_button,
+                       self.remove_excluded_button, self.preview_button, self.apply_button):
             widget.setEnabled(not busy)
         chosen = self.ocr_version_combo.currentData() is not None
         self.ocr_size_combo.setEnabled(not busy and chosen)
@@ -309,9 +326,21 @@ class SettingsDialog(QDialog):
 
     @Slot()
     def on_remove_folder_clicked(self):
-        for item in self.folders_list.selectedItems() or [self.folders_list.currentItem()]:
-            if item is not None:
-                self.folders_list.takeItem(self.folders_list.row(item))
+        _remove_selected(self.folders_list)
+
+    @Slot()
+    def on_add_excluded_clicked(self):
+        folder = QFileDialog.getExistingDirectory(self, "Excluded folder")
+        if folder:
+            self.add_excluded(folder)
+
+    def add_excluded(self, folder: str):
+        if folder and not self.excluded_list.findItems(folder, Qt.MatchFlag.MatchExactly):
+            self.excluded_list.addItem(folder)
+
+    @Slot()
+    def on_remove_excluded_clicked(self):
+        _remove_selected(self.excluded_list)
 
     @Slot()
     def on_preview_clicked(self):
@@ -400,3 +429,10 @@ class SettingsDialog(QDialog):
         self._set_busy(False)
         self.preview_edit.clear()
         self.set_index_model(None)
+
+
+def _remove_selected(widget: QListWidget):
+    """Remove the selected rows of a folder list, or the current one if none is selected."""
+    for item in widget.selectedItems() or [widget.currentItem()]:
+        if item is not None:
+            widget.takeItem(widget.row(item))

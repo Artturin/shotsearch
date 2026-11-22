@@ -808,3 +808,29 @@ def _umask() -> int:
     mask = os.umask(0)
     os.umask(mask)
     return mask
+
+
+def test_exclude_is_written_only_when_set_and_used_by_index(app, pics):
+    app.write_settings(Settings(device="cpu"))
+    assert "exclude" not in json.loads(app.settings_path.read_text())
+    relative = Path("..") / "pics" / "sub"  # relative to the config file's folder
+    app.write_settings(Settings(device="cpu", exclude=(str(relative),)))
+    assert json.loads(app.settings_path.read_text())["exclude"] == [str(relative)]
+    assert app.excluded() == [app.settings_path.parent / relative]
+    report = app.index(opts(pics, exclude=[pics / "green.png"]))  # a file named as a folder: excludes nothing
+    assert sorted(it.path.name for it in report.plan.analyse) == ["blue.png", "green.png", "red1.png", "red2.png"]
+
+
+def test_cli_index_exclude_and_config_show_it(run, pics):
+    run.config.write_text(json.dumps({"exclude": [str(pics / "sub")]}))
+    code, out, err = run("config")
+    assert (code, err) == (0, "") and f"  exclude          {pics / 'sub'}" in out.splitlines()
+    assert run("index", pics)[0] == 0
+    run.config.write_text("{}")
+    code, out, _ = run("index", "-n", "-v", pics, "--exclude", pics / "sub", "--exclude", pics / "nowhere")
+    assert code == 0 and "     0 to analyse (new or changed)" in out  # red3.png was never indexed
+    assert "     1 to analyse (new or changed)" in run("index", "-n", pics)[1]
+    assert run("index", pics)[0] == 0
+    code, out, _ = run("index", "-n", "-v", pics, "--exclude", pics / "sub")
+    assert "     1 in excluded folders (removed from index)" in out
+    assert f"  excluded {pics / 'sub' / 'red3.png'}" in out

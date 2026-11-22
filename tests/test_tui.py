@@ -630,12 +630,15 @@ def test_models_screen_shows_settings_and_previews_before_running(indexed, stubs
             info = static_text(screen, "#models-info")
             assert "(not set: the index decides)" in info and "the index uses  google/siglip2-base-patch16-224" in info
             assert "The index uses the configured embedding model." in info
+            assert "Excluded          (none)" in info
             await pilot.press("escape")
 
-            indexed.write_settings(Settings(embedding_model=v2, ocr={"Rec.lang_type": "korean"}))
+            indexed.write_settings(Settings(embedding_model=v2, ocr={"Rec.lang_type": "korean"},
+                                            exclude=("raw",)))
             screen = await open_screen(pilot, "m", "ModelsScreen")
             await until(pilot, lambda: "Model change pending" in static_text(screen, "#models-info"))
             assert "5 image(s) have text from other OCR settings" in static_text(screen, "#models-info")
+            assert f"Excluded          {indexed.settings_path.parent / 'raw'}" in static_text(screen, "#models-info")
 
             await pilot.press("enter")  # nothing previewed yet: nothing runs
             assert screen.armed is None and not screen.busy

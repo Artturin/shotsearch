@@ -150,8 +150,8 @@ class StageProgress:
 
 
 def cmd_index(app: ShotSearch, args):
-    opts = IndexOptions(paths=args.paths, keep_missing=args.keep_missing, retry_errors=args.retry_errors,
-                        force=args.force, redo_ocr=args.redo_ocr, no_ocr=args.no_ocr, ocr_params=args.ocr_params,
+    opts = IndexOptions(paths=args.paths, exclude=args.exclude or [], keep_missing=args.keep_missing,
+                        retry_errors=args.retry_errors, force=args.force, redo_ocr=args.redo_ocr, no_ocr=args.no_ocr, ocr_params=args.ocr_params,
                         model=args.model, batch_size=args.batch_size, jobs=args.jobs,
                         remove_unreachable=args.remove_unreachable)
     plan = app.plan_index(opts, dry_run=args.dry_run)
@@ -356,6 +356,8 @@ def cmd_config(app: ShotSearch, args):
     print(f"  ocr              {json.dumps(settings.ocr, ensure_ascii=False) if settings.ocr else '(RapidOCR defaults)'}")
     for n, folder in enumerate(app.folders()):
         print(f"  {'folders' if n == 0 else '':<16} {tilde(str(folder))}")
+    for n, folder in enumerate(app.excluded()):
+        print(f"  {'exclude' if n == 0 else '':<16} {tilde(str(folder))}")
     print(f"index ({app.db_path}):")
     print(f"  embedding model  {pending.index_model or '-'}")
     warn_if_pending(app)
@@ -390,6 +392,8 @@ def cmd_profiles(_app: None, args):
                 print(f"{mark} {label:<14} {other.stats().total:6} images  {tilde(str(other.db_path))}")
                 for folder in other.folders():
                     print(f"    folder  {tilde(str(folder))}")
+                for folder in other.excluded():
+                    print(f"    exclude {tilde(str(folder))}")
             finally:
                 other.close()
         except ShotsearchError as e:
@@ -480,6 +484,9 @@ def build_parser():
     p.add_argument("paths", nargs="*", help="directories or image files (default: \"folders\" in config.json)")
     p.add_argument("-n", "--dry-run", action="store_true", help="show what would change; write nothing")
     p.add_argument("-v", "--verbose", action="store_true", help="with --dry-run, list every file")
+    p.add_argument("--exclude", action="append", metavar="DIR",
+                   help="skip this folder and everything below it, removing what the index has there "
+                        "(repeatable; on top of \"exclude\" in config.json)")
     p.add_argument("--keep-missing", action="store_true", help="don't drop index entries for deleted files")
     p.add_argument("--remove-unreachable", action="store_true",
                    help="also drop entries whose folder is empty (kept by default: the drive may not be mounted)")

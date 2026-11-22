@@ -6,12 +6,13 @@
       "ocr": {"Rec.lang_type": "korean", "Rec.ocr_version": "PP-OCRv5", "Rec.model_type": "mobile"}
     }
 
-Every key is optional. `ocr` holds RapidOCR parameters as they are. Two more keys say where
-things are: "db" (the index file) and "folders" (the picture folders `index` goes through when
-it is given none). A relative path is relative to the config file.
+Every key is optional. `ocr` holds RapidOCR parameters as they are. Three more keys say where
+things are: "db" (the index file), "folders" (the picture folders `index` goes through when
+it is given none) and "exclude" (folders inside those that `index` skips, with everything below
+them). A relative path is relative to the config file.
 
 A named profile's config.json is laid over the default profile's: it inherits the model keys
-it does not set itself. "db" and "folders" are never inherited.
+it does not set itself. "db", "folders" and "exclude" are never inherited.
 """
 from __future__ import annotations
 
@@ -28,7 +29,7 @@ _NOT_IN_FINGERPRINT = ("EngineConfig.", "Global.log_level")
 
 
 MODEL_KEYS = ("embedding_model", "device", "ocr")  # inherited from the default profile, key by key
-LOCATION_KEYS = ("db", "folders")                   # a profile's own, never inherited
+LOCATION_KEYS = ("db", "folders", "exclude")        # a profile's own, never inherited
 
 
 @dataclass(frozen=True)
@@ -38,11 +39,12 @@ class Settings:
     ocr: dict = field(default_factory=dict)   # RapidOCR params, e.g. {"Rec.lang_type": "korean"}
     db: str | None = None                     # index file; None: the profile's standard location
     folders: tuple[str, ...] = ()             # picture folders to index when no paths are given
+    exclude: tuple[str, ...] = ()             # folders that indexing skips, with everything below them
 
     def to_dict(self) -> dict:
         """Every key, as compared and shown."""
         return {"embedding_model": self.embedding_model, "device": self.device, "ocr": dict(self.ocr),
-                "db": self.db, "folders": list(self.folders)}
+                "db": self.db, "folders": list(self.folders), "exclude": list(self.exclude)}
 
     def to_file(self, inherited: Settings | None = None) -> dict:
         """What goes into config.json: locations only when set and, with `inherited`,
@@ -92,8 +94,13 @@ def parse_settings(data, path: Path | None = None) -> Settings:
     folders = [] if folders is None else folders
     if not isinstance(folders, list) or not all(isinstance(f, str) and f.strip() for f in folders):
         raise SettingsError('folders must be a list of paths, e.g. ["~/Pictures/Screenshots"]', path)
+    exclude = data.get("exclude")
+    exclude = [] if exclude is None else exclude
+    if not isinstance(exclude, list) or not all(isinstance(f, str) and f.strip() for f in exclude):
+        raise SettingsError('exclude must be a list of paths, e.g. ["~/Pictures/Screenshots/raw"]', path)
     return Settings(embedding_model=model.strip() if model else None, device=device.strip(), ocr=dict(ocr),
-                    db=db.strip() if db else None, folders=tuple(f.strip() for f in folders))
+                    db=db.strip() if db else None, folders=tuple(f.strip() for f in folders),
+                    exclude=tuple(f.strip() for f in exclude))
 
 
 def _read(path: Path) -> dict:

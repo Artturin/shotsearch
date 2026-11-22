@@ -435,13 +435,16 @@ def describe_redo_ocr_preview(plan) -> tuple[str, bool]:
                      "file(s) would be updated without analysing them.")
     if plan.missing or plan.held_back:
         gone = len(plan.missing) + sum(len(h.entries) for h in plan.held_back)
-        lines.append(f"{gone} entr(y/ies) whose file is gone would be kept; nothing is removed here.")
+        lines.append(f"{gone} entr(y/ies) whose file is gone would be kept"
+                     + ("." if plan.excluded else "; nothing is removed here."))
+    if plan.excluded:
+        lines.append(f"{len(plan.excluded)} entr(y/ies) in excluded folders would be removed from the index.")
     lines += ["", "Press enter to run it."]
     return "\n".join(lines), True
 
 
 def load_models(core: ShotSearch):
-    return core.settings(), core.pending(), [str(f) for f in core.folders()]
+    return core.settings(), core.pending(), [str(f) for f in core.folders()], [str(f) for f in core.excluded()]
 
 
 class ModelsScreen(SubScreen):
@@ -473,7 +476,7 @@ class ModelsScreen(SubScreen):
     def on_mount(self):
         self.run_task("load", 0, functools.partial(load_models, self.core))
 
-    def _show_info(self, settings, pending, folders):
+    def _show_info(self, settings, pending, folders, excluded):
         import json
         lines = [
             f"Settings file     {self.core.settings_path}",
@@ -482,6 +485,7 @@ class ModelsScreen(SubScreen):
             f"Device            {settings.device}",
             f"OCR               {json.dumps(settings.ocr, ensure_ascii=False) if settings.ocr else '(RapidOCR defaults)'}",
             f"Folders           {', '.join(folders) if folders else '(none listed)'}",
+            f"Excluded          {', '.join(excluded) if excluded else '(none)'}",
             "",
             "Model change pending: press r" if pending.model_change else "The index uses the configured embedding model.",
             (f"{pending.stale_ocr} image(s) have text from other OCR settings: press o" if pending.stale_ocr

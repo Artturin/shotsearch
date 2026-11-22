@@ -89,6 +89,7 @@ def summarize_index(report: IndexReport, keep_missing: bool) -> str:
         f"{plan.duplicates:6} duplicates (analysis copied)",
         f"{len(plan.touched):6} touched (same content, new date)",
         f"{len(plan.missing):6} missing from disk ({missing})",
+        *([f"{len(plan.excluded):6} in excluded folders (removed from the index)"] if plan.excluded else []),
         f"{plan.unchanged:6} unchanged",
     ]
     for held in plan.held_back:

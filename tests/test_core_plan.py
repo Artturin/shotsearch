@@ -317,3 +317,51 @@ def test_plan_reports_scan_progress_and_can_be_cancelled(con, tmp_path):
     token.cancel()
     with pytest.raises(OperationCancelled):
         plan_for(con, tmp_path, cancel=token)
+
+
+# --------------------------------------------------------------------------- #
+# excluded folders
+# --------------------------------------------------------------------------- #
+
+def test_excluded_folders_are_not_walked_but_siblings_named_alike_are(con, tmp_path):
+    keep = write(tmp_path / "a.png", b"a")
+    write(tmp_path / "raw" / "b.png", b"b")
+    write(tmp_path / "raw" / "deeper" / "c.png", b"c")
+    sibling = write(tmp_path / "raw2" / "d.png", b"d")  # "raw" is a prefix of its name, not its folder
+    plan = plan_for(con, tmp_path, exclude=[tmp_path / "raw"])
+    assert [it.path for it in plan.analyse] == [keep, sibling]
+    assert not plan.excluded and not plan.warnings
+
+
+def test_indexed_entries_in_a_newly_excluded_folder_are_planned_as_excluded_not_missing(con, tmp_path):
+    add_row(con, write(tmp_path / "a.png", b"a"))
+    raw = write(tmp_path / "raw" / "b.png", b"b")
+    add_row(con, raw)
+    plan = plan_for(con, tmp_path, exclude=[tmp_path / "raw"])
+    assert [p for _, p in plan.excluded] == [str(raw)]
+    assert not plan.missing and not plan.held_back and plan.unchanged == 1 and plan.has_changes
+
+
+def test_a_file_moved_out_of_an_excluded_folder_keeps_its_analysis(con, tmp_path):
+    raw = write(tmp_path / "raw" / "b.png", b"b")
+    add_row(con, raw)
+    raw.rename(tmp_path / "b.png")
+    write(tmp_path / "raw" / "other.png", b"other")  # the folder still has something in it
+    plan = plan_for(con, tmp_path, exclude=[tmp_path / "raw"])
+    assert [(old, it.path.name) for _, old, it in plan.moved] == [(str(raw), "b.png")]
+    assert not plan.excluded and not plan.analyse
+
+
+def test_a_root_inside_an_excluded_folder_is_skipped_with_a_warning(con, tmp_path):
+    write(tmp_path / "raw" / "sub" / "b.png", b"b")
+    plan = plan_for(con, tmp_path / "raw" / "sub", exclude=[tmp_path / "raw"])
+    assert plan.roots == [] and not plan.analyse
+    assert plan.warnings == [f"{tmp_path / 'raw' / 'sub'}: skipped, it is in an excluded folder"]
+
+
+def test_excluded_entries_outside_the_roots_are_left_alone(con, tmp_path):
+    other = write(tmp_path / "two" / "raw" / "b.png", b"b")
+    add_row(con, other)
+    write(tmp_path / "one" / "a.png", b"a")
+    plan = plan_for(con, tmp_path / "one", exclude=[tmp_path / "two" / "raw"])
+    assert not plan.excluded and not plan.missing

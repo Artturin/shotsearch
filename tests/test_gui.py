@@ -1079,6 +1079,9 @@ def test_settings_dialog_locations_reopen_the_profile(qtbot, profile_window, pic
     dialog.add_folder(str(pics))
     dialog.add_folder(str(pics))  # twice: listed once
     assert dialog.settings().folders == (str(pics),) and dialog.settings().db == str(tmp_path / "moved.db")
+    dialog.add_excluded(str(pics / "sub"))
+    dialog.add_excluded(str(pics / "sub"))
+    assert dialog.settings().exclude == (str(pics / "sub"),)
 
     qtbot.mouseClick(dialog.preview_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: not dialog.is_busy(), timeout=WAIT)
@@ -1089,10 +1092,16 @@ def test_settings_dialog_locations_reopen_the_profile(qtbot, profile_window, pic
         qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
     assert w.core.db_path == tmp_path / "moved.db" and w.core.profile.is_default  # same profile, new index file
     assert json.loads(w.core.settings_path.read_text())["folders"] == [str(pics)]
+    assert json.loads(w.core.settings_path.read_text())["exclude"] == [str(pics / "sub")]
     qtbot.waitUntil(lambda: w.index_panel.all_folders_check.isEnabled(), timeout=WAIT)
     dialog.folders_list.setCurrentRow(0)
     qtbot.mouseClick(dialog.remove_folder_button, Qt.MouseButton.LeftButton)
     assert dialog.folders_list.count() == 0
+    dialog.reload()
+    assert dialog.excluded_list.count() == 1
+    dialog.excluded_list.setCurrentRow(0)
+    qtbot.mouseClick(dialog.remove_excluded_button, Qt.MouseButton.LeftButton)
+    assert dialog.excluded_list.count() == 0 and dialog.settings().exclude == ()
 
 
 def test_changing_the_index_file_in_the_modal_settings_dialog(qtbot, profile_window, tmp_path):

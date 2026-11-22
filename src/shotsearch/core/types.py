@@ -150,6 +150,7 @@ class Stats:
 @dataclass
 class IndexOptions:
     paths: list[str | Path] = field(default_factory=list)  # empty: the profile's "folders"
+    exclude: list[str | Path] = field(default_factory=list)  # folders to skip, on top of the profile's "exclude"
     keep_missing: bool = False     # don't drop index entries for deleted files
     retry_errors: bool = False     # re-analyse images that failed before
     force: bool = False            # re-analyse every image under the paths
@@ -193,6 +194,7 @@ class IndexPlan:
     analyse: list = field(default_factory=list)   # Item: new or changed content
     copies_after: list = field(default_factory=list)  # (source_path, Item): duplicates of new items
     missing: list = field(default_factory=list)   # (row_id, path): gone from disk
+    excluded: list = field(default_factory=list)  # (row_id, path): in an excluded folder, to be removed
     held_back: list[HeldBack] = field(default_factory=list)  # gone, but kept: their folder is unavailable
     warnings: list[str] = field(default_factory=list)  # files that could not be read while planning
 
@@ -203,7 +205,7 @@ class IndexPlan:
     @property
     def has_changes(self) -> bool:
         return bool(self.touched or self.moved or self.copies or self.analyse or self.copies_after
-                    or self.missing)
+                    or self.missing or self.excluded)
 
 
 @dataclass

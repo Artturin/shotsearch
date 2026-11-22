@@ -7,6 +7,7 @@ import hashlib
 import os
 import sys
 import time
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -65,21 +66,24 @@ def hidden(folder: str, name: str) -> bool:
     return name.startswith(".") or _windows_hidden(os.path.join(folder, name))
 
 
-def walk_images(root: Path, exts):
+def walk_images(root: Path, exts, excluded: frozenset[str] = frozenset()):
+    """The images in `root`, or `root` if it is an image. `excluded`: folders (as resolved path
+    strings) that are not walked."""
     if root.is_file():
         yield root
         return
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if not hidden(dirpath, d))
+        dirnames[:] = sorted(d for d in dirnames
+                             if not hidden(dirpath, d) and os.path.join(dirpath, d) not in excluded)
         for name in sorted(filenames):
             if Path(name).suffix.lower() in exts:
                 yield Path(dirpath) / name
 
 
-def iter_images(roots: list[Path], exts):
+def iter_images(roots: list[Path], exts, excluded: frozenset[str] = frozenset()):
     seen: set[Path] = set()  # roots may overlap or repeat; each file once
     for root in roots:
-        for p in walk_images(root, exts):
+        for p in walk_images(root, exts, excluded):
             if p not in seen:
                 seen.add(p)
                 yield p
@@ -131,22 +135,32 @@ def hold_back_unreachable(entries: list) -> tuple[list, list[HeldBack]]:
 
 
 def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo_ocr: bool = False,
-              remove_unreachable: bool = False, ocr_params: dict | None = None,
+              remove_unreachable: bool = False, ocr_params: dict | None = None, exclude: Sequence[Path] = (),
               progress: ProgressCallback | None = None, cancel: CancelToken | None = None) -> IndexPlan:
     """Read-only. Raises OperationCancelled if the token is set while scanning.
 
     With `redo_ocr`, images whose stored text came from other OCR settings than `ocr_params`
     are planned for analysis again. Entries whose files are gone are planned for deletion,
     except those `hold_back_unreachable` keeps (unless `remove_unreachable`).
+
+    `exclude`: resolved folders that are not walked. A root in one is skipped with a warning, and
+    entries under the roots that are in one are planned for removal (`plan.excluded`).
     """
-    plan = IndexPlan(roots=list(roots), ocr_params=dict(ocr_params or {}))
+    exclude = list(exclude)
+    plan = IndexPlan(ocr_params=dict(ocr_params or {}))
+    for root in roots:
+        if under(str(root), exclude):
+            plan.warnings.append(f"{root}: skipped, it is in an excluded folder")
+        else:
+            plan.roots.append(root)
+    roots = plan.roots
     current_ocr = ocr_fingerprint(ocr_params)
     rows = {r["path"]: r for r in con.execute(
         f"SELECT id, path, size, mtime, hash, error, {ocr_settings_column(con)} AS ocr_settings FROM files")}
     seen: set[str] = set()
     new: list[Item] = []
 
-    for n, p in enumerate(iter_images(roots, exts), 1):
+    for n, p in enumerate(iter_images(roots, exts, frozenset(map(str, exclude))), 1):
         if cancel:
             cancel.raise_if_cancelled()
         key = str(p)
@@ -185,11 +199,14 @@ def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo
         else:
             new.append(Item(p, h, st.st_size, st.st_mtime))
 
-    missing = [r for path, r in rows.items() if path not in seen and under(path, roots)]
+    missing, excluded = [], []
+    for path, r in rows.items():
+        if path not in seen and under(path, roots):
+            (excluded if under(path, exclude) else missing).append(r)
     missing_by_hash: dict[str, list] = {}
-    for r in missing:
+    for r in missing + excluded:  # a file moved out of an excluded folder keeps its analysis
         missing_by_hash.setdefault(r["hash"], []).append(r)
-    missing_ids = {r["id"] for r in missing}
+    missing_ids = {r["id"] for r in missing + excluded}
     # rows that will still exist afterwards and can donate their analysis
     donors = {}
     for r in rows.values():
@@ -214,6 +231,7 @@ def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo
             new_hashes[it.hash] = str(it.path)
             plan.analyse.append(it)
     plan.missing = [(r["id"], r["path"]) for r in missing if r["id"] not in moved_ids]
+    plan.excluded = [(r["id"], r["path"]) for r in excluded if r["id"] not in moved_ids]
     if not remove_unreachable:  # what is still unaccounted for (not moved) may only be out of reach
         plan.missing, plan.held_back = hold_back_unreachable(plan.missing)
     return plan
@@ -233,6 +251,7 @@ def apply_plan(con, plan: IndexPlan, opts: IndexOptions, models: ModelManager, c
             con.execute("UPDATE files SET size=?, mtime=? WHERE id=?", (size, mtime, row_id))
         if not opts.keep_missing:
             con.executemany("DELETE FROM files WHERE id=?", [(i,) for i, _ in plan.missing])
+        con.executemany("DELETE FROM files WHERE id=?", [(i,) for i, _ in plan.excluded])
         for src, it in plan.copies:
             con.execute(COPY, (str(it.path), it.size, it.mtime, now, src))
 

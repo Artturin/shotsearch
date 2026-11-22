@@ -87,6 +87,7 @@ alias ss='uv run shotsearch'
 ```sh
 ss index -n -v ~/Pictures/Screenshots ~/Pictures/Memes   # dry run: what would change
 ss index ~/Pictures/Screenshots ~/Pictures/Memes         # first run analyses everything
+ss index --exclude ~/Pictures/Memes/raw ~/Pictures/Memes  # skip a folder inside (also: "exclude" in config.json)
 
 ss search "cargo build failed"     # hybrid: OCR text + meaning
 ss search -t nixos-unstable        # text only: instant, no model load
@@ -118,6 +119,10 @@ Re-running `index` is incremental:
 - Moved, renamed or duplicated files are matched by sha256, and their OCR and
   embeddings are reused.
 - Deleted files are dropped from the index. Use `--keep-missing` to keep them.
+- Folders listed in `"exclude"` (see Profiles) or given with `--exclude` are
+  not walked, with everything below them. What the index already has there is
+  removed, even with `--keep-missing`. A path to index that is inside one is
+  skipped with a warning.
 - `--force` re-analyses everything under the given paths, e.g. to add OCR text
   to images first indexed with `--no-ocr`.
 
@@ -196,7 +201,8 @@ export SHOTSEARCH_PROFILE=memes     # or select one for the whole shell
 ```
 ~/.config/shotsearch/
   config.json  categories.json            default profile
-  profiles/memes/config.json              {"folders": ["~/Pictures/Memes"], "db": "/mnt/big/memes.db"}
+  profiles/memes/config.json              {"folders": ["~/Pictures/Memes"], "exclude": ["~/Pictures/Memes/raw"],
+                                           "db": "/mnt/big/memes.db"}
   profiles/memes/categories.json          optional
 ~/.local/share/shotsearch/
   index.db                                default profile
@@ -204,12 +210,13 @@ export SHOTSEARCH_PROFILE=memes     # or select one for the whole shell
 ```
 
 - `"folders"` lists a profile's picture folders: `ss index` with no paths goes
-  through them. `"db"` puts the index file somewhere else. Relative paths are
-  relative to the config file. Both keys also work in the default profile.
+  through them. `"exclude"` lists folders inside them that indexing skips.
+  `"db"` puts the index file somewhere else. Relative paths are relative to the
+  config file. These keys also work in the default profile.
 - A profile without a `categories.json` uses the default profile's. Its
   `config.json` is laid over the default profile's key by key, so a profile that
-  only lists folders keeps your usual models. `"db"` and `"folders"` are never
-  inherited.
+  only lists folders keeps your usual models. `"db"`, `"folders"` and
+  `"exclude"` are never inherited.
 - Which index: `--db`, else `$SHOTSEARCH_DB` (default profile only), else `"db"`,
   else the standard location.
 - A name that does not exist is an error, not a new empty index. To remove a
@@ -219,7 +226,7 @@ In the GUI the Profile menu switches the open window to another profile (loaded
 models stay loaded) and creates new ones; `ss gui --profile NAME` picks the
 starting one, otherwise it opens the one used last. The index panel can index
 "all of this profile's folders" and remember a folder in the profile; File >
-Settings > Locations edits the index file and the folders.
+Settings > Locations edits the index file, the folders and the excluded folders.
 
 ## GUI
 

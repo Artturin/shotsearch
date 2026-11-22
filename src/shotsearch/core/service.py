@@ -142,6 +142,11 @@ class ShotSearch:
         """The profile's picture folders ("folders" in its config.json)."""
         return [_settings.resolve_path(f, self._settings_path.parent) for f in self.settings().folders]
 
+    def excluded(self, settings: Settings | None = None) -> list[Path]:
+        """The folders indexing skips ("exclude" in the profile's config.json, or in `settings`)."""
+        settings = settings or self.settings()
+        return [_settings.resolve_path(f, self._settings_path.parent) for f in settings.exclude]
+
     def ocr_params(self, extra: dict | None = None) -> dict:
         """The RapidOCR parameters in effect: the settings' `ocr`, overridden by `extra`."""
         return {**self.settings().ocr, **(extra or {})}
@@ -298,6 +303,8 @@ class ShotSearch:
         if not paths:
             raise NoFoldersError(self._settings_path)
         roots = self._resolve(paths)
+        exclude = [Path(e).expanduser().resolve()
+                   for e in [*self.excluded(settings), *opts.exclude]]  # need not exist
         con = self.db.connection(readonly=dry_run)
         prev, embedded = stored_model(con), has_embeddings(con)
         if opts.model is not None:
@@ -311,7 +318,7 @@ class ShotSearch:
         plan = indexer.make_plan(con, roots, supported_extensions(), opts.retry_errors, opts.force,
                                  redo_ocr=opts.redo_ocr, remove_unreachable=opts.remove_unreachable,
                                  ocr_params={**settings.ocr, **(opts.ocr_params or {})},
-                                 progress=progress, cancel=cancel)
+                                 exclude=exclude, progress=progress, cancel=cancel)
         plan.model = model
         return plan
 
