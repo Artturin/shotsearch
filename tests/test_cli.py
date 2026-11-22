@@ -74,13 +74,14 @@ def test_every_original_subcommand_is_still_there():
 def test_index_dry_run_then_real(run, pics, tmp_path):
     code, out, _ = run("index", "-n", "-v", pics)
     assert code == 0
-    assert out.splitlines()[:7] == [
+    assert out.splitlines()[:8] == [
         "[dry-run] index plan:",
         "       5 to analyse (new or changed)",
         "       0 moved/renamed (analysis reused)",
         "       0 duplicates (analysis copied)",
         "       0 touched (same content, new mtime)",
         "       0 missing from disk (removed from index)",
+        "       0 excluded folders skipped",
         "       0 unchanged",
     ]
     assert f"  analyse  {pics / 'blue.png'}" in out

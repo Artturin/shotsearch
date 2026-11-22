@@ -833,4 +833,5 @@ def test_cli_index_exclude_and_config_show_it(run, pics):
     assert run("index", pics)[0] == 0
     code, out, _ = run("index", "-n", "-v", pics, "--exclude", pics / "sub")
     assert "     1 in excluded folders (removed from index)" in out
+    assert "     1 excluded folders skipped" in out and f"  skipped  {pics / 'sub'}" in out
     assert f"  excluded {pics / 'sub' / 'red3.png'}" in out

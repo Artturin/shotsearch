@@ -331,6 +331,9 @@ def test_excluded_folders_are_not_walked_but_siblings_named_alike_are(con, tmp_p
     plan = plan_for(con, tmp_path, exclude=[tmp_path / "raw"])
     assert [it.path for it in plan.analyse] == [keep, sibling]
     assert not plan.excluded and not plan.warnings
+    assert plan.excluded_dirs == [str(tmp_path / "raw")]
+    assert plan_for(con, tmp_path, exclude=[tmp_path / "raw", tmp_path / "nowhere"]).excluded_dirs == [
+        str(tmp_path / "raw")]  # only the ones the walk came across
 
 
 def test_indexed_entries_in_a_newly_excluded_folder_are_planned_as_excluded_not_missing(con, tmp_path):
@@ -357,6 +360,7 @@ def test_a_root_inside_an_excluded_folder_is_skipped_with_a_warning(con, tmp_pat
     plan = plan_for(con, tmp_path / "raw" / "sub", exclude=[tmp_path / "raw"])
     assert plan.roots == [] and not plan.analyse
     assert plan.warnings == [f"{tmp_path / 'raw' / 'sub'}: skipped, it is in an excluded folder"]
+    assert plan.excluded_dirs == [str(tmp_path / "raw")]
 
 
 def test_excluded_entries_outside_the_roots_are_left_alone(con, tmp_path):

@@ -195,6 +195,7 @@ class IndexPlan:
     copies_after: list = field(default_factory=list)  # (source_path, Item): duplicates of new items
     missing: list = field(default_factory=list)   # (row_id, path): gone from disk
     excluded: list = field(default_factory=list)  # (row_id, path): in an excluded folder, to be removed
+    excluded_dirs: list[str] = field(default_factory=list)  # excluded folders the walk came across and skipped
     held_back: list[HeldBack] = field(default_factory=list)  # gone, but kept: their folder is unavailable
     warnings: list[str] = field(default_factory=list)  # files that could not be read while planning
 

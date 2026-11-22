@@ -342,6 +342,7 @@ def test_dry_run_index_reports_progress_and_writes_nothing(qtbot, window, app, t
     assert panel.progress_bar.maximum() > 0 and panel.progress_bar.value() == panel.progress_bar.maximum()
     summary = panel.summary_edit.toPlainText()
     assert summary.startswith("Dry run") and "   120 to analyse (new or changed)" in summary
+    assert "     0 excluded folders skipped" in summary  # shown even when there are none
     assert not panel.is_running() and panel.start_button.isEnabled() and not panel.cancel_button.isEnabled()
     assert not app.db_path.exists()  # nothing written, not even an empty index
     assert panel.recent_folders() == []  # a dry run is not remembered as an indexed folder

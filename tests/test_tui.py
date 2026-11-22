@@ -470,6 +470,7 @@ def test_dry_run_index_shows_progress_and_a_summary_and_writes_nothing(app, tmp_
             assert [e.current for e in seen] == [50, 100]
             summary = static_text(screen, "#summary")
             assert summary.startswith("Dry run") and "   120 to analyse (new or changed)" in summary
+            assert "     0 excluded folders skipped" in summary  # shown even when there are none
             assert not screen.indexing() and not screen.query_one("#start").disabled
             assert not app.db_path.exists()  # nothing written, not even an empty index
     drive(scenario)

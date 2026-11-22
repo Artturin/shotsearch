@@ -66,24 +66,32 @@ def hidden(folder: str, name: str) -> bool:
     return name.startswith(".") or _windows_hidden(os.path.join(folder, name))
 
 
-def walk_images(root: Path, exts, excluded: frozenset[str] = frozenset()):
+def walk_images(root: Path, exts, excluded: frozenset[str] = frozenset(), skipped: set[str] | None = None):
     """The images in `root`, or `root` if it is an image. `excluded`: folders (as resolved path
-    strings) that are not walked."""
+    strings) that are not walked; those met on the way are added to `skipped`."""
     if root.is_file():
         yield root
         return
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames
-                             if not hidden(dirpath, d) and os.path.join(dirpath, d) not in excluded)
+        walk = []
+        for d in sorted(dirnames):
+            if hidden(dirpath, d):
+                continue
+            if os.path.join(dirpath, d) in excluded:
+                if skipped is not None:
+                    skipped.add(os.path.join(dirpath, d))
+                continue
+            walk.append(d)
+        dirnames[:] = walk
         for name in sorted(filenames):
             if Path(name).suffix.lower() in exts:
                 yield Path(dirpath) / name
 
 
-def iter_images(roots: list[Path], exts, excluded: frozenset[str] = frozenset()):
+def iter_images(roots: list[Path], exts, excluded: frozenset[str] = frozenset(), skipped: set[str] | None = None):
     seen: set[Path] = set()  # roots may overlap or repeat; each file once
     for root in roots:
-        for p in walk_images(root, exts, excluded):
+        for p in walk_images(root, exts, excluded, skipped):
             if p not in seen:
                 seen.add(p)
                 yield p
@@ -144,13 +152,17 @@ def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo
     except those `hold_back_unreachable` keeps (unless `remove_unreachable`).
 
     `exclude`: resolved folders that are not walked. A root in one is skipped with a warning, and
-    entries under the roots that are in one are planned for removal (`plan.excluded`).
+    entries under the roots that are in one are planned for removal (`plan.excluded`). The excluded
+    folders this run came across, and so skipped, are in `plan.excluded_dirs`.
     """
     exclude = list(exclude)
     plan = IndexPlan(ocr_params=dict(ocr_params or {}))
+    skipped: set[str] = set()
     for root in roots:
-        if under(str(root), exclude):
+        outer = [e for e in exclude if under(str(root), [e])]
+        if outer:
             plan.warnings.append(f"{root}: skipped, it is in an excluded folder")
+            skipped.update(map(str, outer))
         else:
             plan.roots.append(root)
     roots = plan.roots
@@ -160,7 +172,7 @@ def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo
     seen: set[str] = set()
     new: list[Item] = []
 
-    for n, p in enumerate(iter_images(roots, exts, frozenset(map(str, exclude))), 1):
+    for n, p in enumerate(iter_images(roots, exts, frozenset(map(str, exclude)), skipped), 1):
         if cancel:
             cancel.raise_if_cancelled()
         key = str(p)
@@ -232,6 +244,7 @@ def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo
             plan.analyse.append(it)
     plan.missing = [(r["id"], r["path"]) for r in missing if r["id"] not in moved_ids]
     plan.excluded = [(r["id"], r["path"]) for r in excluded if r["id"] not in moved_ids]
+    plan.excluded_dirs = sorted(skipped)
     if not remove_unreachable:  # what is still unaccounted for (not moved) may only be out of reach
         plan.missing, plan.held_back = hold_back_unreachable(plan.missing)
     return plan
