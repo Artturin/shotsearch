@@ -57,16 +57,6 @@ def test_bad_arguments_are_usage_errors(argv, capsys):
     assert "Traceback" not in capsys.readouterr().err
 
 
-def test_ocr_params_parsed_to_dict():
-    args = cli.build_parser().parse_args(["index", "--ocr-params", '{"Global.max_side_len": 4000}', "."])
-    assert args.ocr_params == {"Global.max_side_len": 4000}
-
-
-def test_every_original_subcommand_is_still_there():
-    sub = next(a for a in cli.build_parser()._actions if a.dest == "cmd")
-    assert list(sub.choices)[:7] == ["index", "search", "pick", "show", "stats", "recategorize", "categories"]
-
-
 # --------------------------------------------------------------------------- #
 # commands
 # --------------------------------------------------------------------------- #

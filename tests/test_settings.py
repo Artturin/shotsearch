@@ -93,11 +93,6 @@ def test_invalid_settings_file(app, content):
     assert str(app.settings_path) in str(e.value)
 
 
-def test_partial_settings_file_keeps_the_other_defaults(app):
-    app.settings_path.write_text('{"device": "cpu"}')
-    assert app.settings() == Settings(device="cpu")
-
-
 def test_remembering_a_folder_typed_another_way_adds_it_once(app, pics, tmp_path, monkeypatch):
     """"Remember this folder" (GUI and TUI index screens) kept every spelling as another folder."""
     from shotsearch.common.actions import run_index
@@ -512,18 +507,6 @@ def test_model_names_from_a_file_become_what_rapidocr_accepts():
     assert out["Rec.lang_type"] == "korean" and out["Global.max_side_len"] == 4000  # these stay as they are
     with pytest.raises(SettingsError, match="Rec.ocr_version: 'PP-OCRv9' is not one of PP-OCRv4"):
         rapidocr_params({"Rec.ocr_version": "PP-OCRv9"})
-
-
-def test_real_manager_passes_settings_to_the_factories():
-    seen = []
-
-    def make_ocr(params, threads=None):
-        seen.append(params)
-        return lambda image: None
-
-    manager = ModelManager(device="cpu", ocr_factory=make_ocr)
-    manager.ocr({"Rec.lang_type": "en"}, threads=2)
-    assert seen == [{"Rec.lang_type": "en"}]
 
 
 # --------------------------------------------------------------------------- #

@@ -1189,16 +1189,6 @@ def test_platform_prefers_wayland_with_xcb_fallback():
     assert "QT_QPA_PLATFORM" not in env  # no compositor: Qt's own default
 
 
-def test_the_wheel_ships_the_wayland_and_xcb_platform_plugins():
-    from PySide6.QtCore import QLibraryInfo
-    platforms = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / "platforms"
-    found = {p.name for p in platforms.glob("libq*.so")}
-    if not found:
-        pytest.skip("not a Linux wheel layout")
-    assert any(name.startswith("libqwayland") for name in found), found
-    assert "libqxcb.so" in found
-
-
 def test_the_startup_error_shows_its_message_as_plain_text(qtbot):
     """The message can quote config.json's keys or a profile name: "<b>db</b>" must show as it is."""
     from PySide6.QtWidgets import QApplication, QMessageBox

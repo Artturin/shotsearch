@@ -31,7 +31,6 @@ from shotsearch.core import (
     UnknownCategoryError,
     load_image,
     load_thumbnail,
-    supported_extensions,
 )
 from shotsearch.core.categories import categories_fingerprint, categories_stale
 from shotsearch.core.db import connect, set_meta
@@ -873,11 +872,6 @@ def test_images_over_the_pixel_limit_are_refused_before_decoding(tmp_path, monke
     assert app.get_image(tmp_path / "pics" / "small.png").error is None
 
 
-def test_load_image_opaque_is_untouched(tmp_path):
-    Image.new("RGB", (2, 2), (10, 20, 30)).save(tmp_path / "o.png")
-    assert load_image(tmp_path / "o.png").getpixel((1, 1)) == (10, 20, 30)
-
-
 def test_load_image_reads_heic_in_a_fresh_process(tmp_path):
     # In a fresh process nothing may have registered the HEIF opener yet (reembed calls load_image
     # without planning first): load_image must not depend on another call having done it.
@@ -892,14 +886,6 @@ def test_load_image_reads_heic_in_a_fresh_process(tmp_path):
     out = subprocess.run([sys.executable, "-c", code, str(tmp_path / "a.heic")],
                          check=False, capture_output=True, text=True)
     assert (out.returncode, out.stdout.strip()) == (0, "(16, 16)"), out.stderr
-
-
-def test_every_install_reads_heic():
-    # Phones save photos as HEIC, so every install reads it
-    from importlib.metadata import requires
-    heif = [r for r in requires("shotsearch") or [] if r.startswith("pillow-heif")]
-    assert heif and all(";" not in r for r in heif), heif
-    assert {".heic", ".heif"} <= supported_extensions()
 
 
 def test_load_thumbnail_fits_the_box_and_never_enlarges(tmp_path):

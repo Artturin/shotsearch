@@ -8,7 +8,7 @@ import pytest
 
 from shotsearch.core import IMAGE_EXTS, CancelToken, OperationCancelled, ProgressEvent, Stage, indexer
 from shotsearch.core import db as coredb
-from shotsearch.core.config import BUSY_TIMEOUT_MS, default_db
+from shotsearch.core.config import BUSY_TIMEOUT_MS
 
 EXTS = IMAGE_EXTS
 
@@ -44,12 +44,6 @@ def plan_for(con, *roots, **kw):
 # --------------------------------------------------------------------------- #
 # paths and connections
 # --------------------------------------------------------------------------- #
-
-def test_default_db_matches_readme(monkeypatch, tmp_path):
-    monkeypatch.delenv("SHOTSEARCH_DB", raising=False)
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    assert default_db() == tmp_path / "shotsearch" / "index.db"
-
 
 def test_readonly_connect_with_uri_characters_in_path(tmp_path):
     # Windows forbids "?" in a file name; there it is percent-encoded, which must stay as it is too

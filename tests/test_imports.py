@@ -29,13 +29,10 @@ def imported_modules(package: str) -> dict[str, set[str]]:
     ("common", ("PySide6", "textual", "textual_image", "shotsearch.cli", "shotsearch.gui", "shotsearch.tui")),
     ("tui", ("PySide6", "shotsearch.gui", "shotsearch.cli")),
     ("gui", ("textual", "textual_image", "shotsearch.tui", "shotsearch.cli")),
-    ("cli", ("PySide6", "textual", "textual_image")),  # the frontends are imported lazily, inside functions
 ])
 def test_frontends_keep_to_their_own_dependencies(package, forbidden):
     for file, names in imported_modules(package).items():
         bad = [n for n in names if any(n == f or n.startswith(f + ".") for f in forbidden)]
-        if package == "cli":
-            continue  # checked below: top-level imports only
         assert bad == [], f"{package}/{file} imports {bad}"
 
 
