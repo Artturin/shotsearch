@@ -5,7 +5,6 @@
   };
 
   outputs =
-    # the value of outputs should be a function, it's possible to use formal arguments (`{ nixpkgs, flake-utils}:`) or a lambda function `inputs:`
     inputs:
     inputs.flake-utils.lib.eachDefaultSystem (
       system:
@@ -16,15 +15,15 @@
       {
         # Dev shell for shotsearch on NixOS: uv manages the Python deps (uv.lock),
         # Nix provides the interpreter plus the native libraries the PyPI wheels
-        # (torch, onnxruntime, opencv-headless, numpy) are linked against.
-        # Untested sketch. If you already use programs.nix-ld, LD_LIBRARY_PATH isn't needed.
-        devShell = pkgs.mkShell {
+        # (torch, onnxruntime, opencv-python-headless, numpy) are linked against.
+        # If you already use programs.nix-ld, LD_LIBRARY_PATH isn't needed.
+        devShells.default = pkgs.mkShell {
           nativeBuildInputs = with pkgs; [
             python
             uv
             fzf
             chafa
-            kitty
+            kitty # the system's kitty fails under LD_LIBRARY_PATH below (a glibc version mismatch)
           ];
           shellHook = ''
             # Put Python's version in `.python-version`.
