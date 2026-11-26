@@ -4,7 +4,6 @@ HF
 **/__pycache__
 result
 result-*
-/target
 .direnv
 .envrc
 CLAUDE.local.md
