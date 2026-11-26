@@ -11,6 +11,8 @@ You can use it from the command line, a desktop app or a terminal app.
 
 ## Install
 
+### Linux
+
 You need [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer.
 
 ```sh
@@ -21,15 +23,34 @@ uv tool install '.[cpu,gui,tui]'
 That puts `shotsearch` on your PATH. Leave out `gui` or `tui` if you don't
 want the desktop or terminal app, or add `heic` for HEIC photos.
 
-- **AMD GPU:** use `rocm` instead of `cpu`. Don't expect much: it makes
-  indexing only about 10% faster, because reading the text happens mostly on
-  the CPU.
-- **NixOS:** `nix develop` gives you a shell with everything ready
-  (`SHOTSEARCH_TORCH=rocm nix develop` for the GPU version).
-- **Windows:** everything works except the terminal app and `pick`.
+On NixOS, `nix develop` in the checkout gives you a shell with everything
+ready instead.
 
-The first time you index or search by meaning, the image model is downloaded
-from Hugging Face.
+### Windows
+
+In PowerShell:
+
+```powershell
+winget install --id Git.Git -e
+winget install --id astral-sh.uv -e
+# open a new PowerShell window, so it finds uv and git
+git clone https://github.com/Artturin/shotsearch
+cd shotsearch
+uv tool install '.[cpu,gui]'
+shotsearch gui
+```
+
+- Everything works except the terminal app and `pick`.
+- In `config.json`, write paths with forward slashes, like
+  `"C:/Users/me/Pictures"`, or double the backslashes.
+- A warning about symlinks when the image model is first downloaded is
+  harmless.
+
+### AMD GPU
+
+On Linux, use `rocm` instead of `cpu` (on NixOS:
+`SHOTSEARCH_TORCH=rocm nix develop`). Don't expect much: it makes indexing
+only about 10% faster, because reading the text happens mostly on the CPU.
 
 ## Getting started
 
@@ -40,10 +61,10 @@ shotsearch index ~/Pictures/Screenshots ~/Pictures/Memes
 shotsearch search "cargo build failed"
 ```
 
-The first run reads every image and takes a while. After that, run the same
-`index` command whenever you like: it only looks at new and changed files, and
-notices files you moved, renamed or deleted. Add `-n` to see what it would do
-without doing it.
+The first run downloads the image model from Hugging Face and reads every
+image, so it takes a while. After that, run the same `index` command whenever
+you like: it only looks at new and changed files, and notices files you moved,
+renamed or deleted. Add `-n` to see what it would do without doing it.
 
 ## Searching
 
