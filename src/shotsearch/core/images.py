@@ -11,14 +11,11 @@ MAX_IMAGE_PIXELS = 400_000_000  # long scrolling screenshots
 
 @functools.cache
 def supported_extensions() -> frozenset[str]:
-    """Extensions the indexer picks up, including optional HEIC/HEIF and AVIF support."""
-    exts = set(IMAGE_EXTS)
-    try:
-        import pillow_heif  # optional HEIC/HEIF support
-        pillow_heif.register_heif_opener()
-        exts |= {".heic", ".heif"}
-    except ImportError:
-        pass
+    """Extensions the indexer picks up: Pillow's, HEIC/HEIF, and AVIF when Pillow has it.
+    Also registers the HEIF opener with Pillow."""
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+    exts = set(IMAGE_EXTS) | {".heic", ".heif"}
     from PIL import features
     if features.check("avif"):  # built into Pillow 11.3+
         exts.add(".avif")
@@ -40,7 +37,7 @@ def _open(path: Path):
     itself only warns up to twice its limit: a 95 kB PNG can say it is 28000x28000 and then take
     gigabytes, times the images loaded in parallel."""
     from PIL import Image
-    supported_extensions()  # registers the HEIF opener when it is installed (reembed doesn't plan first)
+    supported_extensions()  # registers the HEIF opener (reembed doesn't plan first)
     Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     im = Image.open(path)
     pixels = im.width * im.height

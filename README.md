@@ -21,7 +21,7 @@ uv tool install '.[cpu,gui,tui]'
 ```
 
 That puts `shotsearch` on your PATH. Leave out `gui` or `tui` if you don't
-want the desktop or terminal app, or add `heic` for HEIC photos.
+want the desktop or terminal app.
 
 On NixOS, `nix develop` in the checkout gives you a shell with everything
 ready instead.

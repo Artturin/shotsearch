@@ -7,6 +7,7 @@ requires-python = ">=3.12"   # textual-image (the TUI's image widgets) needs 3.1
 dependencies = [
     "numpy>=1.26",
     "pillow>=10.1",
+    "pillow-heif>=0.18",    # HEIC/HEIF, the format phones save photos in
     "rapidocr>=3.10",       # bundles PP-OCRv6 ONNX models
     "onnxruntime>=1.18",
     "transformers>=4.49",   # first release with SigLIP 2
@@ -14,7 +15,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-heic = ["pillow-heif>=0.18"]
 # torch: pick exactly one of `cpu` and `rocm` (see the indexes below). rocm is Linux-only.
 cpu = ["torch>=2.4"]
 rocm = ["torch==2.14.1+rocm7.2", "triton-rocm"]
@@ -34,8 +34,8 @@ dev = [
     "ruff>=0.7", "pytest>=8", "pytest-qt>=4.4", "PySide6-Essentials>=6.8",
     "textual>=8", "textual-image[textual]>=0.14",
     # ty, the type checker: `uv run ty check` uses the version in uv.lock (`uv check` runs the same
-    # checks with a ty that uv picks). pillow-heif: so the optional HEIC import in core/images.py resolves.
-    "ty>=0.0.105", "pillow-heif>=0.18",
+    # checks with a ty that uv picks).
+    "ty>=0.0.105",
 ]
 
 [build-system]

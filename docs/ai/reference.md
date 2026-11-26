@@ -13,6 +13,9 @@ code when behaviour changes, and keep the README short.
 | Categories | zero-shot against prompts in `categories.json` | change them any time, no re-indexing |
 | Storage | SQLite: FTS5 trigram index + float32 vectors | `~/.local/share/shotsearch/index.db` (Windows: `%LOCALAPPDATA%\shotsearch`) |
 
+Formats: what Pillow reads (PNG, JPEG, WebP, GIF, BMP, TIFF), HEIC/HEIF through pillow-heif, and AVIF
+when Pillow is built with it.
+
 The schema and the full-text index already have a `description` column, empty so far: room for
 descriptions written by a vision model, for images that are hard to classify.
 
@@ -26,7 +29,6 @@ nix develop                          # NixOS: uv, Python, native libs (also Qt's
 SHOTSEARCH_TORCH=rocm nix develop    # ... the same with the ROCm torch (AMD GPUs)
 uv sync --extra cpu                  # elsewhere; creates .venv
 uv sync --extra rocm                 # ... or with the ROCm torch instead of the CPU one
-uv sync --extra cpu --extra heic     # optional HEIC/HEIF support
 uv sync --extra cpu --extra gui      # optional: the Qt GUI (PySide6-Essentials)
 uv sync --extra cpu --extra tui      # optional: the terminal UI (Textual + textual-image)
 uv run ty check                      # type check (`uv check` does the same with a ty that uv picks)

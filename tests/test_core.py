@@ -31,6 +31,7 @@ from shotsearch.core import (
     UnknownCategoryError,
     load_image,
     load_thumbnail,
+    supported_extensions,
 )
 from shotsearch.core.categories import categories_fingerprint, categories_stale
 from shotsearch.core.db import connect, set_meta
@@ -882,7 +883,8 @@ def test_load_image_reads_heic_in_a_fresh_process(tmp_path):
     # without planning first): load_image must not depend on another call having done it.
     import subprocess
     import sys
-    pillow_heif = pytest.importorskip("pillow_heif")
+
+    import pillow_heif
     pillow_heif.register_heif_opener()
     Image.new("RGB", (16, 16), (255, 0, 0)).save(tmp_path / "a.heic")
     code = ("import sys; from pathlib import Path; from shotsearch.core.images import load_image; "
@@ -890,6 +892,14 @@ def test_load_image_reads_heic_in_a_fresh_process(tmp_path):
     out = subprocess.run([sys.executable, "-c", code, str(tmp_path / "a.heic")],
                          check=False, capture_output=True, text=True)
     assert (out.returncode, out.stdout.strip()) == (0, "(16, 16)"), out.stderr
+
+
+def test_every_install_reads_heic():
+    # Phones save photos as HEIC, so every install reads it
+    from importlib.metadata import requires
+    heif = [r for r in requires("shotsearch") or [] if r.startswith("pillow-heif")]
+    assert heif and all(";" not in r for r in heif), heif
+    assert {".heic", ".heif"} <= supported_extensions()
 
 
 def test_load_thumbnail_fits_the_box_and_never_enlarges(tmp_path):
