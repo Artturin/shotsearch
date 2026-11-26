@@ -19,7 +19,7 @@ Python 3.12 or newer (textual-image, used by the TUI, needs it).
 nix develop               # NixOS: provides uv, Python and native libs (also Qt's), then runs `uv sync --extra cpu`
 SHOTSEARCH_TORCH=rocm nix develop   # ... the same with the ROCm torch (AMD GPUs)
 # elsewhere:
-uv sync --extra cpu       # creates .venv; first run: also commit the generated uv.lock
+uv sync --extra cpu       # creates .venv
 uv sync --extra rocm      # ... or with the ROCm torch instead of the CPU one
 uv sync --extra cpu --extra heic   # optional HEIC/HEIF support
 uv sync --extra cpu --extra gui    # optional: the Qt GUI (PySide6-Essentials)
@@ -77,14 +77,11 @@ uv tool install '.[cpu,gui]'   # optional: put `shotsearch` on your PATH
 - Profile names that Windows cannot use for a folder (`con`, `nul`, `com1`, ...)
   are refused on every system.
 
-
-```sh
-alias ss='uv run shotsearch'
-```
-
 ## Usage
 
 ```sh
+alias ss='uv run shotsearch'   # the examples use this
+
 ss index -n -v ~/Pictures/Screenshots ~/Pictures/Memes   # dry run: what would change
 ss index ~/Pictures/Screenshots ~/Pictures/Memes         # first run analyses everything
 ss index --exclude ~/Pictures/Memes/raw ~/Pictures/Memes  # skip a folder inside (also: "exclude" in config.json)
@@ -188,7 +185,7 @@ dry run, Apply writes the file and re-embeds if the model changed.
 
 A profile is a separate index with its own picture folders, and its own
 categories and model settings where it wants them. Without `--profile`
-everything uses the default profile, exactly as before.
+everything uses the default profile.
 
 ```sh
 ss profiles --create memes          # -n to see what it would create
@@ -231,15 +228,15 @@ Settings > Locations edits the index file, the folders and the excluded folders.
 ## GUI
 
 ```sh
-uv sync --extra gui
+uv sync --extra cpu --extra gui
 ss gui                      # same --db / SHOTSEARCH_DB as the CLI
 ```
 
 - Search field (Enter searches), mode (hybrid, text, description), "Whole
   words" (see `-w` above), category filter and result limit; results as a
-  thumbnail grid; a detail pane with a
-  larger preview, the OCR text, and buttons to copy the path or text and to open
-  the folder in the file manager. Double-click opens the image.
+  thumbnail grid; a detail pane with a larger preview, the OCR text, and
+  buttons to copy the path or text and to open the folder in the file manager.
+  Double-click opens the image.
 - `Ctrl+F` focuses the search field, `Ctrl+I` opens the index panel, `Ctrl+C`
   on a result copies its path.
 - Index panel: folder, dry run, progress with the current file, cancel, and a
@@ -251,8 +248,9 @@ ss gui                      # same --db / SHOTSEARCH_DB as the CLI
 - File > Settings: embedding model, device and OCR model (see Configuration).
 - SigLIP is loaded on the first hybrid or description search and stays loaded;
   the status bar shows its state (not loaded, loading, ready) and the index size.
-- Window size, splitter positions, search mode, whole words and recent folders are kept in
-  `~/.config/shotsearch/shotsearch.ini` (`%APPDATA%\shotsearch\shotsearch.ini` on Windows).
+- Window size, splitter positions, search mode, whole words and recent folders
+  are kept in `~/.config/shotsearch/shotsearch.ini`
+  (`%APPDATA%\shotsearch\shotsearch.ini` on Windows).
 
 It runs natively on Wayland: with `WAYLAND_DISPLAY` set it asks Qt for
 `wayland;xcb` (Wayland first, X11/XWayland as the fallback). Set
@@ -265,7 +263,7 @@ NixOS the system libraries it links against come from the flake's dev shell.
 Linux only: not supported on Windows.
 
 ```sh
-uv sync --extra tui
+uv sync --extra cpu --extra tui
 ss tui                      # same --db / --profile / SHOTSEARCH_DB as the CLI
 ss tui --images kitty       # force how images are drawn (see below)
 ```
@@ -309,12 +307,14 @@ it does not end up as typed text.
 The TUI (and textual-image) know they are inside tmux from `$TMUX`. Anything
 that starts the TUI without passing the environment on, like `systemd-run`,
 must pass that variable through: `systemd-run -E TMUX ...`, or `--scope`, which
-keeps the environment. (`COLORTERM` gets lost the same way; kitty images need the
-24-bit colour it announces, so the TUI sets `COLORTERM=truecolor` itself when it
-is missing and the terminal is kitty or `--images kitty` was chosen.) Without it, kitty images do not reach the terminal and
-"auto" cannot ask tmux about it. As a fallback, a `$TERM` starting with `tmux`
-also counts; with `default-terminal` set to anything else (`xterm-kitty`,
-`screen-256color`) nothing shows that the TUI is inside tmux.
+keeps the environment. Without `$TMUX`, kitty images do not reach the terminal
+and "auto" cannot ask tmux about it. As a fallback, a `$TERM` starting with
+`tmux` also counts; with `default-terminal` set to anything else
+(`xterm-kitty`, `screen-256color`) nothing shows that the TUI is inside tmux.
+
+`COLORTERM` gets lost the same way. kitty images need the 24-bit colour it
+announces, so the TUI sets `COLORTERM=truecolor` itself when it is missing and
+the terminal is kitty or `--images kitty` was chosen.
 
 `--images auto|kitty|sixel|halfcell|unicode` (or `SHOTSEARCH_TUI_IMAGES`)
 overrides the choice; the messages screen (`!`) shows which one is in use and
@@ -347,7 +347,7 @@ messages. Every operation that changes something (`index`, `prune`,
 then returns the same plan object without writing. Tests check the boundaries:
 the core and `common/` import no UI, the TUI no Qt, the GUI no Textual.
 
-## Notes and limits (v1)
+## Notes and limits
 
 - On the command line, search modes that use embeddings (the default and `-s`)
   load SigLIP on every run, which takes a few seconds. `-t` is instant. The GUI
@@ -361,5 +361,6 @@ the core and `common/` import no UI, the TUI no Qt, the GUI no Textual.
   `--ocr-params '{"Global.max_side_len": 4000}'`.
 - The index is tied to one embedding model at a time. `reembed` switches it
   (see Configuration); searching with a model other than the index's is not possible.
-- `description` is already in the schema and full-text index, ready for
-  `image-describe` (ollama) output on images that are hard to classify.
+- The schema and the full-text index already have a `description` column,
+  empty so far: room for descriptions written by a vision model, for images
+  that are hard to classify.
