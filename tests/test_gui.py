@@ -394,6 +394,28 @@ def test_cancelling_an_index_run(qtbot, window, app, stubs, tmp_path):
     assert app.stats().total == 0
 
 
+def test_cancel_stays_off_once_pressed_when_the_profile_folders_arrive(qtbot, window, stubs, tmp_path):
+    folder = tmp_path / "shots"
+    make_image(folder / "a.png", "red")
+    started, release = threading.Event(), threading.Event()
+
+    def slow_ocr(self, image):
+        started.set()
+        release.wait(5)
+        return "text", 0.9
+
+    stubs.ocr.__class__ = type("SlowOCR", (type(stubs.ocr),), {"__call__": slow_ocr})
+    panel = open_index_panel(window)
+    panel.set_folder(str(folder))
+    with qtbot.waitSignal(panel.finished, timeout=WAIT):
+        qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(started.is_set, timeout=WAIT)
+        qtbot.mouseClick(panel.cancel_button, Qt.MouseButton.LeftButton)
+        panel.set_profile_folders([str(folder)])  # as an overview that arrives while the run winds down
+        assert not panel.cancel_button.isEnabled() and not panel.start_button.isEnabled()
+        release.set()
+
+
 def test_index_failure_is_shown_not_raised(qtbot, window, tmp_path):
     panel = open_index_panel(window)
     qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)

@@ -166,7 +166,8 @@ class IndexPanel(QWidget):
 
     def _set_running(self, running: bool):
         self.start_button.setEnabled(not running)
-        self.cancel_button.setEnabled(running)
+        # also called while a run winds down after Cancel (the window passing on the profile's folders)
+        self.cancel_button.setEnabled(running and self._cancel is not None and not self._cancel.cancelled)
         for widget in (self.dry_run_check, self.keep_missing_check, self.retry_errors_check, self.redo_ocr_check):
             widget.setEnabled(not running)
         all_folders = self.all_folders_check.isChecked()
