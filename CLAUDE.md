@@ -30,7 +30,8 @@ Textual.
 
 - Test with `uv run pytest`, lint with `uv run ruff check src tests`.
 - One commit per fix, with a test that fails without the fix; confirm that by running it on the old code.
-- Run the tests and the linter as separate steps and read each exit code before committing.
+- Run the tests and the linter as separate steps and read each exit code before committing. A commit
+  that changes only Markdown files (`README.md`, `docs/`, `CLAUDE.md`) needs neither: nothing reads them.
 - After a change to threads, timers or closing an index, run the GUI and TUI test files several times,
   also under load.
 
