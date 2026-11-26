@@ -1,6 +1,30 @@
 # shotsearch
 
-The README covers setup, usage and the code layout. Personal notes: `CLAUDE.local.md`.
+The README is a short guide for people. How each feature behaves in detail (search ranking, incremental
+indexing, profiles, config keys, packaging, Windows, the TUI under tmux) is in `docs/ai/reference.md`:
+read the relevant part before changing behaviour, and update it with the change. Keep the README short.
+Personal notes: `CLAUDE.local.md`.
+
+## Code layout
+
+```
+src/shotsearch/
+  core/   indexing, search, categories, models, SQLite. No printing, no argument
+          parsing, no UI imports: returns dataclasses, raises ShotsearchError
+          subclasses, reports progress through a callback, stops on a CancelToken.
+  common/ what the frontends share without being core logic: wording, the
+          preview/apply workflows, the status line's data, an LRU cache. No UI imports.
+  cli/    the command line: arguments in, text out
+  gui/    the Qt 6 (PySide6) interface
+  tui/    the terminal interface (Textual); no Qt
+```
+
+All three frontends hold one `shotsearch.core.ShotSearch` and call the same methods. Long operations
+report through a progress callback and stop on a `CancelToken`; the GUI turns those into Qt signals, the
+TUI into Textual messages. Every operation that changes something (`index`, `prune`, `recategorize`,
+`reembed`, writing categories or settings) takes `dry_run` and then returns the same plan object without
+writing. Tests check the boundaries: the core and `common/` import no UI, the TUI no Qt, the GUI no
+Textual.
 
 ## Conventions
 

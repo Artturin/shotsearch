@@ -43,8 +43,8 @@ requires = ["uv_build>=0.9,<0.14"]
 build-backend = "uv_build"
 
 # torch comes from PyTorch's own indexes, chosen by extra: `cpu` (the default the flake installs) or
-# `rocm` (AMD GPUs, ~10% faster indexing; see README). torch is not a plain dependency: without an
-# extra uv would take PyPI's wheel, which pulls in several GB of CUDA libraries.
+# `rocm` (AMD GPUs, ~10% faster indexing; see docs/ai/reference.md). torch is not a plain dependency:
+# without an extra uv would take PyPI's wheel, which pulls in several GB of CUDA libraries.
 # rocm is pinned to 2.14.1+rocm7.2, the newest self-contained ROCm wheel: the 2.15 ones (rocm7.14,
 # rocm10.0) require `rocm[device-all]`, the ROCm SDK for every GPU architecture (15-25 GB).
 [[tool.uv.index]]

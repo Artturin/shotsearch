@@ -1,0 +1,277 @@
+# shotsearch: detailed behaviour
+
+For AI agents working on the code. The README is the short version for people; this file records the
+details it leaves out: how each feature behaves, the rules behind it, and why. Keep it in step with the
+code when behaviour changes, and keep the README short.
+
+## Pipeline
+
+| Stage | Model | Notes |
+|---|---|---|
+| OCR | RapidOCR (PP-OCRv6 small, bundled ONNX) | no download, CPU is fine |
+| Embeddings | SigLIP 2 (`google/siglip2-base-patch16-224`) | downloaded from Hugging Face on first run |
+| Categories | zero-shot against prompts in `categories.json` | change them any time, no re-indexing |
+| Storage | SQLite: FTS5 trigram index + float32 vectors | `~/.local/share/shotsearch/index.db` (Windows: `%LOCALAPPDATA%\shotsearch`) |
+
+The schema and the full-text index already have a `description` column, empty so far: room for
+descriptions written by a vision model, for images that are hard to classify.
+
+## Packaging and setup
+
+Dependencies are managed with uv (`pyproject.toml` + `uv.lock`). Python 3.12 or newer (textual-image,
+used by the TUI, needs it).
+
+```sh
+nix develop                          # NixOS: uv, Python, native libs (also Qt's), then `uv sync --extra cpu`
+SHOTSEARCH_TORCH=rocm nix develop    # ... the same with the ROCm torch (AMD GPUs)
+uv sync --extra cpu                  # elsewhere; creates .venv
+uv sync --extra rocm                 # ... or with the ROCm torch instead of the CPU one
+uv sync --extra cpu --extra heic     # optional HEIC/HEIF support
+uv sync --extra cpu --extra gui      # optional: the Qt GUI (PySide6-Essentials)
+uv sync --extra cpu --extra tui      # optional: the terminal UI (Textual + textual-image)
+uv run ty check                      # type check (`uv check` does the same with a ty that uv picks)
+uv tool install '.[cpu,gui]'         # put `shotsearch` on PATH ('.[cpu,tui]', '.[cpu,gui,tui]'; `rocm` for `cpu`)
+```
+
+- `uv sync` installs only the extras it is given, so name them all each time.
+- torch is in exactly one of the `cpu` and `rocm` extras, and they can't be combined. Without either,
+  embeddings (and so indexing and semantic search) are unavailable.
+- A plain `uv sync` installs the `dev` group, which includes PySide6, pytest-qt, Textual and
+  textual-image so the GUI and TUI tests run. `uv sync --no-dev` (or `uv tool install`) gives the lean
+  CLI without either.
+- The tests need no models, network or display.
+- The `cpu` extra takes torch from PyTorch's CPU-only index, which avoids several GB of GPU libraries
+  (PyPI's default wheel bundles CUDA).
+- The `rocm` extra takes `torch==2.14.1+rocm7.2`, the newest self-contained ROCm build: the 2.15 ones
+  depend on the ROCm SDK for every AMD GPU architecture, 15-25 GB. ROCm torch still calls the GPU
+  `cuda`, so use `--device cuda` (or `auto`) with it. Switching between the CPU and GPU doesn't need
+  re-indexing.
+- A GPU build gains little for indexing: OCR is ~95% of the time and most of that is CPU-side pre- and
+  post-processing. Measured on a Radeon RX 9060 XT with the ROCm 7.2 build (6.7 GB) and RapidOCR's
+  torch engine on the GPU: 70-76 s instead of 81-83 s for 65 images.
+
+## Windows
+
+The GUI and every CLI command run on Windows, except `tui` and `pick`, which are Linux-only and stop
+with a message saying so. `rocm` is Linux-only as well; use `cpu`.
+
+- Settings (`config.json`, `categories.json`, profiles, and the GUI's `shotsearch.ini`) live in
+  `%APPDATA%\shotsearch`. The index lives in `%LOCALAPPDATA%\shotsearch\index.db`, out of the roaming
+  profile. They stand in for `~/.config/shotsearch` and `~/.local/share/shotsearch` everywhere below.
+  `XDG_CONFIG_HOME` and `XDG_DATA_HOME` still take precedence when set.
+- Paths in `config.json` are JSON strings: `"C:/Users/me/Pictures"` or `"C:\\Users\\me\\Pictures"`.
+- Indexing a whole drive skips hidden and system folders such as `$RECYCLE.BIN`.
+- Without Developer Mode, Hugging Face warns on the first model download that it cannot create
+  symlinks. That is harmless; its cache just takes more space.
+- Profile names that Windows cannot use for a folder (`con`, `nul`, `com1`, ...) are refused on every
+  system.
+
+## CLI
+
+```sh
+ss index -n -v DIR...                # dry run: what would change
+ss index --exclude DIR/raw DIR       # skip a folder inside (also: "exclude" in config.json)
+ss search -k 100 --json "error"      # more results, machine-readable (includes "similarity")
+ss search -0 -t receipt | xargs -0 ls -l   # paths for other programs, exact (--paths: one per line)
+ss pick "error"                      # fzf with image previews (chafa, else `shotsearch show`); not on Windows
+ss show PATH
+ss stats --errors
+ss prune -n                          # index entries whose file is gone (index does this too)
+```
+
+Exit status, as grep's: 0 when done, 1 when `search` or `pick` finds nothing (or `reembed` has to be
+run again), 2 on an error.
+
+### Search
+
+- Modes: hybrid (default, OCR text + meaning), `-t` text only (instant, no model load), `-s` meaning
+  only. `-c NAME` limits to a category; `-c NAME` with no query lists the category, best matches first.
+- Text search finds parts of words too ("voic" finds "invoice", so OCR'd paths and identifiers like
+  `qtdeclarative` are found by "declarative"). It lists the hits where the words are whole words first,
+  then those where they start a word, then the rest.
+- Hybrid search takes only whole words and word starts from the text: "cat" inside "notification" is
+  no sign of a cat. With `-w` both take only whole words.
+- On the command line, modes that use embeddings load SigLIP on every run, a few seconds. The GUI and
+  TUI load it once and keep it.
+- Embedding search always has a "closest" image, so it returns results even for nonsense queries.
+  `--min-sim X` drops matches below a cosine similarity. There is no default because useful values
+  depend on the query: good matches score roughly 0.05 to 0.15 with SigLIP 2, but so does gibberish
+  against screenshots.
+- Queries and category prompts are lowercased before embedding, as SigLIP expects.
+
+### Indexing
+
+Re-running `index` is incremental:
+
+- Unchanged files are skipped by size and mtime.
+- Moved, renamed or duplicated files are matched by sha256, and their OCR and embeddings are reused.
+- Deleted files are dropped from the index. `--keep-missing` keeps them.
+- Folders listed in `"exclude"` (see Profiles) or given with `--exclude` are not walked, with
+  everything below them. What the index already has there is removed, even with `--keep-missing`. A
+  path to index that is inside one is skipped with a warning.
+- `--force` re-analyses everything under the given paths, e.g. to add OCR text to images first indexed
+  with `--no-ocr`.
+- OCR is nearly all of the indexing time. `-j N` sets how many images are loaded and OCR'd in parallel
+  (default: half the cores, at most 8).
+- Very tall scrolling screenshots get scaled down before OCR; this helps:
+  `--ocr-params '{"Global.max_side_len": 4000}'`.
+
+## Categories
+
+```sh
+ss categories --init        # writes ~/.config/shotsearch/categories.json
+ss recategorize -n          # preview what changes
+ss recategorize             # apply (uses stored embeddings, takes seconds)
+```
+
+- Prompts work best as short descriptions of what the image looks like, e.g.
+  `"terminal": "a screenshot of a terminal window with text"`.
+- The number shown next to a category is how clearly it won against the other categories (softmax,
+  0 to 1).
+- `index` and `stats` warn when `categories.json` has changed since the images were labelled.
+
+## Configuration
+
+`~/.config/shotsearch/config.json`. Every key is optional; without the file everything runs on the
+defaults.
+
+```json
+{
+  "embedding_model": "google/siglip2-base-patch16-256",
+  "device": "auto",
+  "ocr": { "Rec.ocr_version": "PP-OCRv5", "Rec.model_type": "mobile", "Rec.lang_type": "korean" }
+}
+```
+
+```sh
+ss config --init            # write a config.json describing what is in use now
+ss config                   # show the settings and the model the index was built with
+ss reembed -n               # after changing embedding_model: what would be embedded again
+ss reembed                  # switch the index to it; the OCR text is kept
+ss index --redo-ocr DIR     # after changing ocr: redo only the images with text from other settings
+```
+
+- **`embedding_model`**: any SigLIP checkpoint on Hugging Face, downloaded on first use. An index holds
+  embeddings from one model. If the file asks for another, `index` keeps using the index's model and
+  warns until `reembed` is run. `reembed` recomputes only embeddings and categories (OCR, most of the
+  indexing time, is not repeated), keeps search working on the old embeddings until it is finished, and
+  continues where it stopped if interrupted. Searching with a model other than the index's is not
+  possible.
+- **`device`**: `auto`, `cpu`, `cuda`, ... for the embedding model.
+- **`ocr`**: RapidOCR parameters as they are. The ones above pick the recognition model. The default is
+  PP-OCRv6 small, which is bundled and covers Latin scripts, Chinese and Japanese. Other models are
+  downloaded by RapidOCR on first use, into its package directory. `stats` and `index` say how many
+  images still have text from other settings.
+- Flags override the file for one run: `--model`, `--device`, and `--ocr-params` (merged over `ocr`).
+- In the GUI the same settings are under File > Settings (`Ctrl+,`): Preview is a dry run, Apply writes
+  the file and re-embeds if the model changed.
+
+## Profiles
+
+A profile is a separate index with its own picture folders, and its own categories and model settings
+where it wants them. Without `--profile` (or `$SHOTSEARCH_PROFILE`) everything uses the default
+profile.
+
+```
+~/.config/shotsearch/
+  config.json  categories.json            default profile
+  profiles/memes/config.json              {"folders": ["~/Pictures/Memes"], "exclude": ["~/Pictures/Memes/raw"],
+                                           "db": "/mnt/big/memes.db"}
+  profiles/memes/categories.json          optional
+~/.local/share/shotsearch/
+  index.db                                default profile
+  profiles/memes/index.db                 unless "db" says otherwise
+```
+
+- `"folders"` lists a profile's picture folders: `ss index` with no paths goes through them.
+  `"exclude"` lists folders inside them that indexing skips. `"db"` puts the index file somewhere else.
+  Relative paths are relative to the config file. These keys also work in the default profile.
+- A profile without a `categories.json` uses the default profile's. Its `config.json` is laid over the
+  default profile's key by key, so a profile that only lists folders keeps the usual models. `"db"`,
+  `"folders"` and `"exclude"` are never inherited.
+- Which index: `--db`, else `$SHOTSEARCH_DB` (default profile only), else `"db"`, else the standard
+  location.
+- A name that does not exist is an error, not a new empty index. To remove a profile, delete its two
+  directories.
+- GUI: the Profile menu switches the open window to another profile (loaded models stay loaded) and
+  creates new ones. `ss gui --profile NAME` picks the starting one, otherwise it opens the one used
+  last. The index panel can index "all of this profile's folders" and remember a folder in the
+  profile. File > Settings > Locations edits the index file, the folders and the excluded folders.
+
+## GUI
+
+- Search field (Enter searches), mode (hybrid, text, description), "Whole words", category filter and
+  result limit; results as a thumbnail grid; a detail pane with a larger preview, the OCR text, and
+  buttons to copy the path or text and to open the folder in the file manager. Double-click opens the
+  image.
+- `Ctrl+F` focuses the search field, `Ctrl+I` opens the index panel, `Ctrl+,` the settings, `Ctrl+C` on
+  a result copies its path.
+- Index panel: folder, dry run, progress with the current file, cancel, and a summary. A cancelled run
+  keeps what it had committed; running it again continues. "Redo text with the current OCR settings"
+  re-analyses images whose text came from other OCR settings.
+- File > Edit categories: change `categories.json`, preview the effect (a dry run), then apply.
+- SigLIP is loaded on the first hybrid or description search and stays loaded; the status bar shows its
+  state (not loaded, loading, ready) and the index size.
+- Window size, splitter positions, search mode, whole words and recent folders are kept in
+  `~/.config/shotsearch/shotsearch.ini`.
+- Wayland: with `WAYLAND_DISPLAY` set it asks Qt for `wayland;xcb` (Wayland first, X11/XWayland as the
+  fallback). A user-set `QT_QPA_PLATFORM` overrides that. Thumbnails are rendered for the output's scale
+  factor, fractional ones included. The PySide6 wheel brings its own Qt; on NixOS the system libraries
+  it links against come from the flake's dev shell.
+
+## TUI
+
+Linux only. The same features as the GUI, from the keyboard, except that the models screen is
+read-only. It starts in the search field; `Esc` moves to the results list, where the one-letter keys
+work. The footer lists the keys of the current screen.
+
+| Key | |
+|---|---|
+| `/` | search field (Enter searches and returns to the list; Esc returns too) |
+| `↑` `↓` `j` `k`, PgUp/PgDn, Home/End | move in the results; the preview follows |
+| `Enter` | details: large image, OCR text, category and score |
+| `y` / `t` / `o` | copy the path / copy the text (details) / open the folder in the file manager |
+| `i` | index a folder: dry run, keep missing, retry failed, redo OCR text, all of the profile's folders; progress with the current file; `ctrl+x` cancels |
+| `c` | edit the categories as `name: prompt` lines; `ctrl+p` previews (dry run), `ctrl+s` applies |
+| `m` | the models in use (read-only) and what is pending; `r` previews a re-embed, `o` previews redoing OCR text, `Enter` runs what was previewed |
+| `p` | switch profile, or `n` for a new one |
+| `!` | anything that was printed or warned about while the TUI ran |
+| `Esc` / `q` | back / quit |
+
+The mode, "Whole words", the category filter and the result limit sit next to the search field (Tab to
+reach them). Changing any of the first three searches again.
+
+Only the rows on screen exist as widgets and load thumbnails, so a long result list scrolls as fast as
+a short one. Nothing is printed over the interface: output and warnings from libraries end up under
+`!`.
+
+### Images and tmux
+
+Images use textual-image: the kitty graphics protocol in kitty, Sixel where the terminal supports it,
+coloured half-cells otherwise. What the terminal supports is asked once at start-up.
+`--images auto|kitty|sixel|halfcell|unicode` (or `SHOTSEARCH_TUI_IMAGES`) overrides the choice; the
+messages screen (`!`) shows which one is in use and why.
+
+Inside tmux, the terminal's answer comes from tmux itself, not from the terminal around it, so the TUI
+asks tmux about the outer terminal instead:
+
+- kitty graphics if it is kitty and tmux has `set -g allow-passthrough on`;
+- Sixel if tmux reports Sixel support for it (kitty has none);
+- half-cells otherwise.
+
+Inside tmux, kitty's answer to the start-up check comes back late; the TUI reads it off the terminal
+before starting (up to 1.5 s, usually much less), so it does not end up as typed text.
+
+The TUI (and textual-image) know they are inside tmux from `$TMUX`. Anything that starts the TUI
+without passing the environment on, like `systemd-run`, must pass that variable through:
+`systemd-run -E TMUX ...`, or `--scope`, which keeps the environment. Without `$TMUX`, kitty images do
+not reach the terminal and "auto" cannot ask tmux about it. As a fallback, a `$TERM` starting with
+`tmux` also counts; with `default-terminal` set to anything else (`xterm-kitty`, `screen-256color`)
+nothing shows that the TUI is inside tmux.
+
+`COLORTERM` gets lost the same way. kitty images need the 24-bit colour it announces, so the TUI sets
+`COLORTERM=truecolor` itself when it is missing and the terminal is kitty or `--images kitty` was
+chosen.
+
+Copying uses OSC 52, which kitty supports; inside tmux it also needs `set -g set-clipboard on` (tmux's
+default, `external`, ignores it from programs).
