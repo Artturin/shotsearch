@@ -427,6 +427,31 @@ def test_index_failure_is_shown_not_raised(qtbot, window, tmp_path):
     assert panel.start_button.isEnabled()
 
 
+def test_a_run_that_fails_partway_shows_what_it_wrote(qtbot, window, monkeypatch, tmp_path):
+    from shotsearch.core import indexer
+
+    folder = tmp_path / "shots"
+    for i in range(20):  # two batches
+        make_image(folder / f"{i:02}.png", ("red", "green", "blue")[i % 3], (4 + i, 4))
+    real, calls = indexer.classify, []
+
+    def classify(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("out of memory")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(indexer, "classify", classify)
+    panel = open_index_panel(window)
+    panel.set_folder(str(folder))
+    qtbot.waitUntil(lambda: window.stats_label.text().startswith("0 images"), timeout=WAIT)
+    with qtbot.waitSignal(panel.failed, timeout=WAIT):
+        qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+    assert panel.summary_edit.toPlainText() == "Indexing failed: out of memory"
+    qtbot.waitUntil(lambda: window.stats_label.text().startswith("16 images"), timeout=WAIT)  # the first batch
+    assert window.search_bar.category_combo.count() == 4
+
+
 # --------------------------------------------------------------------------- #
 # lifecycle
 # --------------------------------------------------------------------------- #

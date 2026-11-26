@@ -110,6 +110,7 @@ class MainWindow(QMainWindow):
         self.results_model.modelReset.connect(self.on_results_reset)
         self.detail_pane.message.connect(self.on_status_message)
         self.index_panel.finished.connect(self.on_index_finished)
+        self.index_panel.failed.connect(self.on_index_failed)
 
         self.model_bridge = ModelStatusBridge(core.models, self)
         self.model_bridge.changed.connect(self.on_model_status_changed)
@@ -426,6 +427,10 @@ class MainWindow(QMainWindow):
         self.refresh_overview()
         if self.search_bar.has_query():
             self.search_bar.request_search()  # show the results as the index now has them
+
+    @Slot(object)
+    def on_index_failed(self, _error: Exception):
+        self.refresh_overview()  # the batches written before the failure are in the index
 
     @Slot(object)
     def on_categories_applied(self, _outcome: CategoriesOutcome):
