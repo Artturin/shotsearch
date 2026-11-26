@@ -28,7 +28,17 @@ BUSY_TIMEOUT_MS = 5000
 # Edit these, or put your own in categories.json in config_dir() ({"name": "prompt", ...})
 # and recategorize.
 DEFAULT_CATEGORIES = {
-    "screenshot": "a screenshot of a computer or phone screen",
+    # Kinds of screenshot rather than one catch-all "screenshot", which took nearly every image.
+    "chat": "a screenshot of a chat conversation in a messaging app",
+    "web_page": "a screenshot of a web page in a browser",
+    "social_media": "a screenshot of a social media post",
+    "terminal": "a screenshot of a terminal window with text",
+    "code": "a screenshot of source code in a code editor",
+    "video_game": "a screenshot of a video game",
+    # Not "a still frame from a video": that took photos from "photo".
+    "video": "a screenshot of a video player playing a video",
+    "map": "a screenshot of a map",
+    "app": "a screenshot of an application window with buttons and menus",
     "anime": "an anime or manga style illustration",
     "meme": "a meme with caption text",
     "photo": "a photo taken with a camera",

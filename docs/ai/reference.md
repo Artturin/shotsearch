@@ -126,8 +126,14 @@ ss recategorize -n          # preview what changes
 ss recategorize             # apply (uses stored embeddings, takes seconds)
 ```
 
+- The built-in defaults are kinds of screenshot (chat, web page, social media post, terminal, code,
+  video game, video, map, and `app` for other application windows) and image styles (anime, meme,
+  photo, document, diagram, digital art, cartoon). There is no catch-all "screenshot": it took nearly
+  every image. An index labelled with older defaults says "categories changed" until `recategorize`.
 - Prompts work best as short descriptions of what the image looks like, e.g.
-  `"terminal": "a screenshot of a terminal window with text"`.
+  `"terminal": "a screenshot of a terminal window with text"`. Try a new prompt with
+  `recategorize -n`: one prompt can take images from another category (a "still frame from a video"
+  took photos).
 - The number shown next to a category is how clearly it won against the other categories (softmax,
   0 to 1).
 - `index` and `stats` warn when `categories.json` has changed since the images were labelled.
