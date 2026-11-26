@@ -302,6 +302,7 @@ class IndexScreen(SubScreen):
         if message.request != self._run or self._cancel is None:  # not indexing
             return
         event = message.event
+        self.app.index_progressed(event)
         bar = self.query_one("#bar", ProgressBar)
         if event.stage is Stage.ANALYSE:
             bar.update(total=max(event.total, 1), progress=event.current)
@@ -535,6 +536,7 @@ class ModelsScreen(SubScreen):
         if message.request != self._request:
             return
         event = message.event
+        self.app.index_progressed(event)  # redoing OCR text is an index run
         bar = self.query_one("#bar", ProgressBar)
         if event.stage in (Stage.ANALYSE, Stage.REEMBED):
             bar.update(total=max(event.total, 1), progress=event.current)

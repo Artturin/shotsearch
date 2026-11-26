@@ -366,6 +366,39 @@ def test_index_run_updates_progress_stats_and_categories(qtbot, window, app, pic
     assert window.model_label.text() == "Model: ready"
 
 
+def test_stats_and_categories_follow_an_index_run_as_it_goes(qtbot, window, monkeypatch, tmp_path):
+    folder = tmp_path / "shots"
+    for i in range(20):  # two batches
+        make_image(folder / f"{i:02}.png", ("red", "green", "blue")[i % 3], (4 + i, 4))
+    real, calls, release = StubEmbedder.images, [], threading.Event()
+
+    def images(self, ims):
+        calls.append(1)
+        if len(calls) == 2:  # the second batch, its text read: the first one is written by now
+            release.wait(5)
+        return real(self, ims)
+
+    monkeypatch.setattr(StubEmbedder, "images", images)
+    window.overview_pacer.seconds = 0  # not every few seconds: on every image
+    panel = open_index_panel(window)
+    panel.set_folder(str(folder))
+    with qtbot.waitSignal(panel.finished, timeout=WAIT):
+        qtbot.mouseClick(panel.start_button, Qt.MouseButton.LeftButton)
+        qtbot.waitUntil(lambda: window.stats_label.text().startswith("16 images"), timeout=WAIT)
+        assert panel.is_running() and window.search_bar.category_combo.count() == 4
+        release.set()
+    qtbot.waitUntil(lambda: window.stats_label.text().startswith("20 images"), timeout=WAIT)
+
+
+def test_the_same_categories_again_leave_the_open_list_alone(qtbot, indexed_window):
+    combo = indexed_window.search_bar.category_combo
+    combo.showPopup()
+    combo.view().setCurrentIndex(combo.model().index(2, 0))
+    indexed_window.search_bar.set_categories([combo.itemData(row) for row in range(1, combo.count())])
+    assert combo.view().isVisible() and combo.view().currentIndex().row() == 2
+    combo.hidePopup()
+
+
 def test_cancelling_an_index_run(qtbot, window, app, stubs, tmp_path):
     folder = tmp_path / "shots"
     for i in range(12):

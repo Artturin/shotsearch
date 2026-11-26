@@ -94,7 +94,13 @@ class SearchBar(QWidget):
         return self.category_combo.currentData()
 
     def set_categories(self, categories: list[str]):
-        """Refill the filter (after indexing or recategorizing), keeping the selection if it still exists."""
+        """Refill the filter (after indexing or recategorizing), keeping the selection if it still exists.
+
+        The same list is left alone: an index run reloads it every few seconds, and refilling an
+        open list moves its highlight back to the top."""
+        combo = self.category_combo
+        if combo.count() and categories == [combo.itemData(row) for row in range(1, combo.count())]:
+            return
         current = self.category()
         self.category_combo.blockSignals(True)
         self.category_combo.clear()

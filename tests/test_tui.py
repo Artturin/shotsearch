@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 import pytest
-from conftest import Stubs, make_image
+from conftest import StubEmbedder, Stubs, make_image
 
 pytest.importorskip("textual")
 pytest.importorskip("textual_image")
@@ -513,6 +513,40 @@ def test_index_run_and_cancel(app, pics, stubs, tmp_path):
             assert screen.report.cancelled and screen.report.analysed == 0
             assert static_text(screen, "#summary").startswith("Cancelled. 0 of 12 image(s)")
             assert app.stats().total == 5
+    drive(scenario)
+
+
+def test_status_line_and_categories_follow_an_index_run_as_it_goes(app, monkeypatch, tmp_path):
+    import threading as _threading
+
+    from textual.widgets import Select
+
+    folder = tmp_path / "shots"
+    for i in range(20):  # two batches
+        make_image(folder / f"{i:02}.png", ("red", "green", "blue")[i % 3], (4 + i, 4))
+    real, calls, release = StubEmbedder.images, [], _threading.Event()
+
+    def images(self, ims):
+        calls.append(1)
+        if len(calls) == 2:  # the second batch, its text read: the first one is written by now
+            release.wait(5)
+        return real(self, ims)
+
+    monkeypatch.setattr(StubEmbedder, "images", images)
+
+    async def scenario():
+        tui = ShotSearchApp(app)
+        tui.overview_pacer.seconds = 0  # not every few seconds: on every image
+        async with tui.run_test(size=SIZE) as pilot:
+            screen = await open_screen(pilot, "i", "IndexScreen")
+            screen.query_one("#folder", Input).value = str(folder)
+            await pilot.press("enter")
+            await until(pilot, lambda: "16 images" in tui.status_text)
+            assert screen.indexing()
+            assert len(tui.main.query_one("#category", Select)._options) == 4
+            release.set()
+            await until(pilot, lambda: screen.report is not None)
+            await until(pilot, lambda: "20 images" in tui.status_text)
     drive(scenario)
 
 

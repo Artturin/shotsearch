@@ -131,6 +131,9 @@ ss recategorize             # apply (uses stored embeddings, takes seconds)
 - The number shown next to a category is how clearly it won against the other categories (softmax,
   0 to 1).
 - `index` and `stats` warn when `categories.json` has changed since the images were labelled.
+- The category filter in the GUI and the TUI lists the categories that at least one indexed image
+  has: an empty index has only "All categories". During an index run, the filter and the status line
+  show what the run has written so far (it writes a batch at a time), reloaded at most every 5 seconds.
 
 ## Configuration
 

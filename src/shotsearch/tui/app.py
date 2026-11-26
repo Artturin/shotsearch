@@ -16,7 +16,7 @@ from textual.reactive import reactive
 from textual.screen import Screen
 from textual.widgets import Checkbox, Footer, Input, Select, Static
 
-from shotsearch.common.overview import Overview, load_overview, lookup
+from shotsearch.common.overview import Overview, OverviewPacer, load_overview, lookup
 from shotsearch.common.text import (
     DEFAULT_LIMIT,
     MODES,
@@ -28,6 +28,7 @@ from shotsearch.common.text import (
 from shotsearch.core import (
     EmptyQueryError,
     ModelManager,
+    ProgressEvent,
     SearchMode,
     SearchQuery,
     SearchResult,
@@ -294,6 +295,7 @@ class ShotSearchApp(Tasks, App):
         self._open_profile = open_profile
         self._opened: list[ShotSearch] = []    # cores this app opened itself (profile switches), to close
         self._overview_request = 0
+        self.overview_pacer = OverviewPacer()
         self._model_status = core.models.status
         self._unsubscribe: Callable[[], None] | None = None
         self.writing: str | None = None        # what the running write does ("indexing"), None: no write
@@ -349,6 +351,11 @@ class ShotSearchApp(Tasks, App):
         """Reload the index stats and the category list (start-up, after indexing or recategorizing)."""
         self._overview_request += 1
         self.run_task("overview", self._overview_request, functools.partial(load_overview, self.core))
+
+    def index_progressed(self, event: ProgressEvent):
+        """An index run reports progress (the screens that start one pass it on)."""
+        if self.overview_pacer.due(event):
+            self.refresh_overview()  # what the run has written so far
 
     def index_changed(self):
         """A run wrote to the index: files may have changed under the same path."""

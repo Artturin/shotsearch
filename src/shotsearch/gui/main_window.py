@@ -10,13 +10,14 @@ from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QDesktopServices, 
 from PySide6.QtWidgets import QDialog, QDockWidget, QInputDialog, QMainWindow, QSplitter, QVBoxLayout, QWidget
 
 from shotsearch.common.actions import CategoriesOutcome, SettingsOutcome
-from shotsearch.common.overview import Overview, load_overview
+from shotsearch.common.overview import Overview, OverviewPacer, load_overview
 from shotsearch.common.text import model_status_text, stats_text
 from shotsearch.core import (
     DEFAULT_PROFILE,
     EmptyQueryError,
     IndexReport,
     ModelStatus,
+    ProgressEvent,
     SearchMode,
     SearchQuery,
     SearchResult,
@@ -60,6 +61,7 @@ class MainWindow(QMainWindow):
         self._settings = settings if settings is not None else QSettings()
         self._search_request = 0    # newest search; results of older ones are dropped
         self._overview_request = 0
+        self.overview_pacer = OverviewPacer()
         self._categories_dialog: CategoriesDialog | None = None
         self._settings_dialog: SettingsDialog | None = None
         self._index_model: str | None = None  # from the last overview
@@ -111,6 +113,7 @@ class MainWindow(QMainWindow):
         self.detail_pane.message.connect(self.on_status_message)
         self.index_panel.finished.connect(self.on_index_finished)
         self.index_panel.failed.connect(self.on_index_failed)
+        self.index_panel.progress_reported.connect(self.on_index_progress)
 
         self.model_bridge = ModelStatusBridge(core.models, self)
         self.model_bridge.changed.connect(self.on_model_status_changed)
@@ -431,6 +434,11 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def on_index_failed(self, _error: Exception):
         self.refresh_overview()  # the batches written before the failure are in the index
+
+    @Slot(object)
+    def on_index_progress(self, event: ProgressEvent):
+        if self.overview_pacer.due(event):
+            self.refresh_overview()  # what the run has written so far
 
     @Slot(object)
     def on_categories_applied(self, _outcome: CategoriesOutcome):
