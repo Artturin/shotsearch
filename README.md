@@ -24,7 +24,7 @@ That puts `shotsearch` on your PATH. Leave out `gui` or `tui` if you don't
 want the desktop or terminal app.
 
 On NixOS, `nix develop` in the checkout gives you a shell with everything
-ready instead.
+ready instead, and `nix run . -- gui` runs the packaged app.
 
 ### Windows
 

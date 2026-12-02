@@ -13,6 +13,12 @@
         python = pkgs.python313;
       in
       {
+        # `nix build`, `nix run . -- gui`; see package.nix
+        packages = rec {
+          shotsearch = python.pkgs.callPackage ./package.nix { };
+          default = shotsearch;
+        };
+
         # Dev shell for shotsearch on NixOS: uv manages the Python deps (uv.lock),
         # Nix provides the interpreter plus the native libraries the PyPI wheels
         # (torch, onnxruntime, opencv-python-headless, numpy) are linked against.

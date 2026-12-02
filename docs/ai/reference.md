@@ -25,6 +25,7 @@ Dependencies are managed with uv (`pyproject.toml` + `uv.lock`). Python 3.12 or 
 used by the TUI, needs it).
 
 ```sh
+nix build                            # Nix: the package, from nixpkgs' Python packages (see below)
 nix develop                          # NixOS: uv, Python, native libs (also Qt's), then `uv sync --extra cpu`
 SHOTSEARCH_TORCH=rocm nix develop    # ... the same with the ROCm torch (AMD GPUs)
 uv sync --extra cpu                  # elsewhere; creates .venv
@@ -48,6 +49,13 @@ uv tool install '.[cpu,gui]'         # put `shotsearch` on PATH ('.[cpu,tui]', '
   depend on the ROCm SDK for every AMD GPU architecture, 15-25 GB. ROCm torch still calls the GPU
   `cuda`, so use `--device cuda` (or `auto`) with it. Switching between the CPU and GPU doesn't need
   re-indexing.
+- `nix build` / `nix run . -- gui` build `packages.shotsearch` (`package.nix`) from nixpkgs' Python
+  packages, not from `uv.lock`, so the versions are the flake's nixpkgs ones. It has the GUI and TUI
+  (`.override { withGui = false; withTui = false; }` leaves them out), fzf and chafa for `pick`, and
+  runs the test suite during the build. torch is nixpkgs' CPU build;
+  `.override { torch = python.pkgs.torchWithRocm; }` gives the ROCm one, compiled from source because
+  the binary cache doesn't have it. nixpkgs' rapidocr is older than 3.10, so `package.nix` overrides
+  it to 3.10.0: shotsearch reads 3.10's `default_models.yaml`. The models it bundles are the same files.
 - A GPU build gains little for indexing: OCR is ~95% of the time and most of that is CPU-side pre- and
   post-processing. Measured on a Radeon RX 9060 XT with the ROCm 7.2 build (6.7 GB) and RapidOCR's
   torch engine on the GPU: 70-76 s instead of 81-83 s for 65 images.
