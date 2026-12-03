@@ -22,6 +22,19 @@ def supported_extensions() -> frozenset[str]:
     return frozenset(exts)
 
 
+@functools.cache
+def supported_formats() -> tuple[str, ...]:
+    """The Pillow formats of those extensions: the only ones opened, whatever a file is named.
+
+    Pillow tells a format from the content, so without this PostScript named .png would be handed
+    to Ghostscript (which has had ways out of -dSAFER), and any of Pillow's rarely used decoders
+    could be reached. A file in one of these formats under another of their names (a JPEG named
+    .png) still opens."""
+    from PIL import Image
+    known = Image.registered_extensions()
+    return tuple(sorted({known[ext] for ext in supported_extensions() if ext in known}))
+
+
 def _flatten(im):
     from PIL import Image, ImageOps
     im = ImageOps.exif_transpose(im)
@@ -33,13 +46,13 @@ def _flatten(im):
 
 
 def _open(path: Path):
-    """Image.open, refusing an image over MAX_IMAGE_PIXELS before any of it is decoded. Pillow
-    itself only warns up to twice its limit: a 95 kB PNG can say it is 28000x28000 and then take
-    gigabytes, times the images loaded in parallel."""
+    """Image.open of the `supported_formats` only, refusing an image over MAX_IMAGE_PIXELS before any
+    of it is decoded. Pillow itself only warns up to twice its limit: a 95 kB PNG can say it is
+    28000x28000 and then take gigabytes, times the images loaded in parallel."""
     from PIL import Image
-    supported_extensions()  # registers the HEIF opener (reembed doesn't plan first)
+    formats = supported_formats()  # also registers the HEIF opener (reembed doesn't plan first)
     Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
-    im = Image.open(path)
+    im = Image.open(path, formats=formats)
     pixels = im.width * im.height
     if pixels > MAX_IMAGE_PIXELS:
         im.close()

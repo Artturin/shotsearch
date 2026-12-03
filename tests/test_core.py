@@ -872,6 +872,32 @@ def test_images_over_the_pixel_limit_are_refused_before_decoding(tmp_path, monke
     assert app.get_image(tmp_path / "pics" / "small.png").error is None
 
 
+def test_a_file_in_another_format_is_refused_and_never_reaches_ghostscript(tmp_path, monkeypatch, app):
+    """Pillow goes by the content, not the name: PostScript named .png would be handed to Ghostscript,
+    which has had ways out of -dSAFER. Only the formats of the indexed extensions are opened. A JPEG
+    named .png (common for downloaded memes) still is."""
+    from PIL import EpsImagePlugin
+    calls = []
+
+    def check_call(cmd, **kwargs):
+        calls.append(cmd)
+        raise OSError("Ghostscript was run")
+    monkeypatch.setattr(EpsImagePlugin, "gs_binary", "gs")  # as if Ghostscript were installed
+    monkeypatch.setattr(EpsImagePlugin.subprocess, "check_call", check_call)
+    pics = tmp_path / "pics"
+    pics.mkdir()
+    (pics / "meme.png").write_text("%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\nshowpage\n")
+    Image.new("RGB", (8, 8), (255, 0, 0)).save(pics / "jpeg.png", "JPEG")
+    for load in (load_image, lambda p: load_thumbnail(p, (8, 8))):
+        with pytest.raises(Image.UnidentifiedImageError):
+            load(pics / "meme.png")
+        assert load(pics / "jpeg.png").size == (8, 8)
+    report = app.index(opts(pics))
+    assert (report.analysed, report.errors) == (2, 1)
+    assert "UnidentifiedImageError" in app.get_image(pics / "meme.png").error
+    assert calls == []
+
+
 def test_load_image_reads_heic_in_a_fresh_process(tmp_path):
     # In a fresh process nothing may have registered the HEIF opener yet (reembed calls load_image
     # without planning first): load_image must not depend on another call having done it.
