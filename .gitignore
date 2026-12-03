@@ -7,3 +7,7 @@ result-*
 .direnv
 .envrc
 CLAUDE.local.md
+# Local working notes and real-data check scripts
+/harnesses/
+/PLAN-*.md
+/HANDOFF.md
