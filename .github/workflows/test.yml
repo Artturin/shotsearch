@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+# The tests only read the repository: a step (or an action) gets no token that can write to it.
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:
