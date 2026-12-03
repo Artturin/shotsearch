@@ -2,6 +2,23 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs";
     flake-utils.url = "github:numtide/flake-utils";
+
+    # packages built from uv.lock (package-uv.nix)
+    pyproject-nix = {
+      url = "github:pyproject-nix/pyproject.nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    uv2nix = {
+      url = "github:pyproject-nix/uv2nix";
+      inputs.pyproject-nix.follows = "pyproject-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    pyproject-build-systems = {
+      url = "github:pyproject-nix/build-system-pkgs";
+      inputs.pyproject-nix.follows = "pyproject-nix";
+      inputs.uv2nix.follows = "uv2nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -11,13 +28,24 @@
       let
         pkgs = inputs.nixpkgs.legacyPackages.${system};
         python = pkgs.python313;
+        workspace = inputs.uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
+        shotsearch-uv = pkgs.callPackage ./package-uv.nix {
+          inherit python workspace;
+          inherit (inputs) pyproject-nix pyproject-build-systems;
+        };
       in
       {
-        # `nix build`, `nix run . -- gui`; see package.nix
+        # `nix build`, `nix run . -- gui`: from nixpkgs' Python packages (package.nix), or from
+        # uv.lock (package-uv.nix), with the CPU or the ROCm torch
         packages = rec {
           shotsearch = python.pkgs.callPackage ./package.nix { };
           default = shotsearch;
+          inherit shotsearch-uv;
+          shotsearch-uv-rocm = shotsearch-uv.override { torchExtra = "rocm"; };
         };
+
+        # package.nix runs the tests while building; the uv.lock build runs them here
+        checks.shotsearch-uv-tests = shotsearch-uv.tests.pytest;
 
         # Dev shell for shotsearch on NixOS: uv manages the Python deps (uv.lock),
         # Nix provides the interpreter plus the native libraries the PyPI wheels

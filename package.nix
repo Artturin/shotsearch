@@ -2,7 +2,8 @@
 # nixpkgs. Called from flake.nix with `python.pkgs.callPackage`.
 #
 # torch is nixpkgs' CPU build. For an AMD GPU: `.override { torch = python.pkgs.torchWithRocm; }`,
-# which the binary cache doesn't have, so torch is compiled from source (hours).
+# which the binary cache doesn't have, so torch is compiled from source (hours); shotsearch-uv-rocm
+# (package-uv.nix) uses PyTorch's prebuilt wheel instead.
 {
   lib,
   buildPythonApplication,

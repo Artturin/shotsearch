@@ -26,6 +26,7 @@ used by the TUI, needs it).
 
 ```sh
 nix build                            # Nix: the package, from nixpkgs' Python packages (see below)
+nix build .#shotsearch-uv            # ... or from uv.lock (`.#shotsearch-uv-rocm` with the ROCm torch)
 nix develop                          # NixOS: uv, Python, native libs (also Qt's), then `uv sync --extra cpu`
 SHOTSEARCH_TORCH=rocm nix develop    # ... the same with the ROCm torch (AMD GPUs)
 uv sync --extra cpu                  # elsewhere; creates .venv
@@ -56,6 +57,16 @@ uv tool install '.[cpu,gui]'         # put `shotsearch` on PATH ('.[cpu,tui]', '
   `.override { torch = python.pkgs.torchWithRocm; }` gives the ROCm one, compiled from source because
   the binary cache doesn't have it. nixpkgs' rapidocr is older than 3.10, so `package.nix` overrides
   it to 3.10.0: shotsearch reads 3.10's `default_models.yaml`. The models it bundles are the same files.
+- `packages.shotsearch-uv` and `shotsearch-uv-rocm` (`package-uv.nix`) are built from `uv.lock` with
+  uv2nix: the versions `uv sync` installs, from PyPI's and PyTorch's wheels, with the GUI and TUI. The
+  flake reads `uv.lock` itself, so a `uv lock` needs no change to the Nix files. The wheels are
+  prebuilt and autoPatchelf links them to nixpkgs' libraries; `package-uv.nix` lists the ones the
+  PySide6 wheel's Qt needs, and leaves unlinked the plugins for what shotsearch doesn't use (SQL
+  drivers, printing, Qt add-ons, the GTK 3 platform theme: with `QT_QPA_PLATFORMTHEME=gtk3` Qt warns
+  and uses its own style). Its tests run in `checks.shotsearch-uv-tests` (`nix flake check`), not in
+  the build. Installed sizes: 2.0 GiB with the CPU torch (`package.nix`'s is 5.1 GiB), 15.9 GiB with
+  the ROCm one. Building the ROCm one unpacks its 5.8 GiB torch wheel (13.4 GiB) in Nix's build
+  directory, so a tmpfs there needs that much free memory.
 - A GPU build gains little for indexing: OCR is ~95% of the time and most of that is CPU-side pre- and
   post-processing. Measured on a Radeon RX 9060 XT with the ROCm 7.2 build (6.7 GB) and RapidOCR's
   torch engine on the GPU: 70-76 s instead of 81-83 s for 65 images.

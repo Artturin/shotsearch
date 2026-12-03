@@ -49,7 +49,7 @@ shotsearch gui
 ### AMD GPU
 
 On Linux, use `rocm` instead of `cpu` (on NixOS:
-`SHOTSEARCH_TORCH=rocm nix develop`). Don't expect much: it makes indexing
+`SHOTSEARCH_TORCH=rocm nix develop`, or `nix run .#shotsearch-uv-rocm`). Don't expect much: it makes indexing
 only about 10% faster, because reading the text happens mostly on the CPU.
 
 ## Getting started
