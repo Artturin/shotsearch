@@ -598,6 +598,21 @@ def test_cli_device_flag_beats_config(run, pics, stubs):
     assert stubs.embedder.device == "flag-device"
 
 
+def test_control_characters_in_model_names_and_settings_are_shown_not_sent_to_the_terminal(run, pics):
+    """Model names come from config.json and from the index (an index file from elsewhere), as do the
+    other settings `config` shows: printed as they are, they could retitle or clear the terminal."""
+    evil = "stub/x\x1b]0;PWNED\x07"
+    run.config.write_text(json.dumps({"embedding_model": evil, "device": "cpu\x1b[2J",
+                                      "ocr": {"Rec.lang_type": "\x9b2J"}}))
+    outputs = [run("index", "-n", pics), run("index", pics), run("config"), run("stats"),
+               run("reembed", "-n", "--model", "stub/model-v2")]
+    (pics / "blue.png").unlink()
+    outputs += [run("reembed", "--model", "stub/model-v2"), run("reembed", "--model", evil)]
+    for _, out, err in outputs:
+        assert not set("\x1b\x07\x9b") & set(out + err)
+    assert "stub/x\\x1b]0;PWNED\\x07" in outputs[2][1]  # visible instead
+
+
 def test_cli_reembed(run, pics, stubs):
     assert run("reembed", "--model", V2) == (
         0, f"nothing to re-embed: the index has no embeddings yet; the next `index` uses {V2}\n", "")

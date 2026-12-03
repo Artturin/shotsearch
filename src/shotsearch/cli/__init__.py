@@ -95,7 +95,7 @@ def error_message(e: ShotsearchError) -> str:
 
 def on_model_status(status: ModelStatus):
     if status.downloading:
-        print(f"{PROG}: fetching {status.model} from Hugging Face", file=sys.stderr)
+        print(f"{PROG}: fetching {shown(str(status.model))} from Hugging Face", file=sys.stderr)
 
 
 def open_app(args) -> ShotSearch:
@@ -163,7 +163,7 @@ def cmd_index(app: ShotSearch, args):
     warn_if_held_back(plan.held_back)
     if args.dry_run:
         if plan.analyse:
-            print(f"  would load OCR + {plan.model} and analyse {len(plan.analyse)} image(s)")
+            print(f"  would load OCR + {shown(plan.model)} and analyse {len(plan.analyse)} image(s)")
         return 0
     progress = StageProgress()
     report = app.apply_index(plan, opts, progress=progress)
@@ -293,7 +293,7 @@ def cmd_categories(app: ShotSearch, args):
         else:
             print(f"wrote {p}; edit it, then run `{PROG} recategorize`")
         return 0
-    print(f"categories ({app.categories_source() or 'built-in defaults'}):")
+    print(f"categories ({shown(str(app.categories_source() or 'built-in defaults'))}):")
     for name, prompt in app.categories().items():
         print(f"  {shown(name):<14} {shown(prompt)}")
     return 0
@@ -306,12 +306,12 @@ def cmd_reembed(app: ShotSearch, args):
     progress.done()
     prefix = "[dry-run] " if args.dry_run else ""
     if not report.needed:
-        why = (f"the index already uses {report.model_to}" if report.model_from
-               else f"the index has no embeddings yet; the next `index` uses {report.model_to}")
+        why = (f"the index already uses {shown(report.model_to)}" if report.model_from
+               else f"the index has no embeddings yet; the next `index` uses {shown(report.model_to)}")
         print(f"{prefix}nothing to re-embed: {why}")
         return 0
     if args.dry_run:
-        print(f"{prefix}re-embed {report.model_from} -> {report.model_to}:")
+        print(f"{prefix}re-embed {shown(str(report.model_from))} -> {shown(report.model_to)}:")
         print(f"  {report.to_embed:6} image(s) to embed")
         print(f"  {report.staged:6} already embedded by an interrupted run")
         print(f"  {len(report.missing):6} missing from disk (lose their embedding; still found by text)")
@@ -324,7 +324,7 @@ def cmd_reembed(app: ShotSearch, args):
         return 1
     reused = f", {report.staged} more from an interrupted run" if report.staged else ""
     late = f" ({report.caught_up} indexed while it ran)" if report.caught_up else ""
-    print(f"index now uses {report.model_to}: embedded {report.embedded} image(s){late}{reused}")
+    print(f"index now uses {shown(report.model_to)}: embedded {report.embedded} image(s){late}{reused}")
     if report.missing:
         warn(f"{len(report.missing)} image(s) are missing from disk and have no embedding now: "
              f"`{PROG} index` drops those that are gone; for those that are only out of reach (a drive "
@@ -351,16 +351,18 @@ def cmd_config(app: ShotSearch, args):
         base = resolve_profile(None).settings_path
         src = (f"profile {app.profile.label}: {p if p.exists() else 'no config.json of its own'}; "
                f"other keys from {base if base.exists() else 'the built-in defaults'}")
-    print(f"settings ({src}):")
-    print(f"  embedding model  {settings.embedding_model or f'(not set: the index decides, else {DEFAULT_MODEL})'}")
-    print(f"  device           {settings.device}")
-    print(f"  ocr              {json.dumps(settings.ocr, ensure_ascii=False) if settings.ocr else '(RapidOCR defaults)'}")
+    print(f"settings ({shown(src)}):")
+    model = shown(settings.embedding_model) if settings.embedding_model else None
+    ocr = shown(json.dumps(settings.ocr, ensure_ascii=False)) if settings.ocr else None
+    print(f"  embedding model  {model or f'(not set: the index decides, else {DEFAULT_MODEL})'}")
+    print(f"  device           {shown(settings.device)}")
+    print(f"  ocr              {ocr or '(RapidOCR defaults)'}")
     for n, folder in enumerate(app.folders()):
         print(f"  {'folders' if n == 0 else '':<16} {tilde(str(folder))}")
     for n, folder in enumerate(app.excluded()):
         print(f"  {'exclude' if n == 0 else '':<16} {tilde(str(folder))}")
-    print(f"index ({app.db_path}):")
-    print(f"  embedding model  {pending.index_model or '-'}")
+    print(f"index ({shown(str(app.db_path))}):")
+    print(f"  embedding model  {shown(pending.index_model or '-')}")
     warn_if_pending(app)
     return 0
 

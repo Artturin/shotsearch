@@ -109,6 +109,10 @@ ss prune -n                          # index entries whose file is gone (index d
 Exit status, as grep's: 0 when done, 1 when `search` or `pick` finds nothing (or `reembed` has to be
 run again), 2 on an error.
 
+Text from files, the index or config files (paths, OCR text, categories, model names, settings) is
+printed with its control characters as visible `\xNN`, so that it cannot retitle or clear the terminal.
+Output for other programs (`--json`, `--paths`, `-0`) stays exact.
+
 ### Search
 
 - Modes: hybrid (default, OCR text + meaning), `-t` text only (instant, no model load), `-s` meaning
