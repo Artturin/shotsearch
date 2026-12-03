@@ -68,6 +68,28 @@ def test_every_connection_has_busy_timeout_and_wal(tmp_path):
     database.close_all()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows files have no POSIX modes")
+def test_a_new_index_is_readable_by_its_owner_only_and_an_old_one_keeps_its_mode(tmp_path):
+    """It holds the text of every screenshot: chats, codes, passwords. With the usual umask it was
+    readable by every account on the machine. SQLite gives the -wal and -shm files the same mode."""
+    old_umask = os.umask(0o022)
+    try:
+        con = coredb.connect(tmp_path / "new.db")
+        con.execute("INSERT INTO meta VALUES('k', 'v')")
+        con.commit()
+        modes = {p.name: p.stat().st_mode & 0o777 for p in tmp_path.iterdir()}
+        con.close()
+        assert modes == {"new.db": 0o600, "new.db-wal": 0o600, "new.db-shm": 0o600}
+
+        old = tmp_path / "old.db"
+        coredb.connect(old).close()
+        old.chmod(0o640)
+        coredb.connect(old).close()
+        assert old.stat().st_mode & 0o777 == 0o640
+    finally:
+        os.umask(old_umask)
+
+
 def test_reader_of_missing_index_is_empty_and_creates_nothing(tmp_path):
     database = coredb.Database(tmp_path / "nowhere" / "index.db")
     assert database.reader().execute("SELECT count(*) FROM files").fetchone()[0] == 0

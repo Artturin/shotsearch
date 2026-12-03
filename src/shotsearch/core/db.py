@@ -6,6 +6,7 @@ read-write one. WAL mode lets readers carry on while one thread indexes.
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -124,6 +125,7 @@ def connect(db_path: Path, readonly: bool = False) -> sqlite3.Connection:
             con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
     else:
         db_path.parent.mkdir(parents=True, exist_ok=True)
+        _create_private(db_path)
         con = sqlite3.connect(db_path, check_same_thread=False)
         try:
             con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
@@ -137,6 +139,16 @@ def connect(db_path: Path, readonly: bool = False) -> sqlite3.Connection:
             raise
     con.row_factory = sqlite3.Row
     return con
+
+
+def _create_private(db_path: Path):
+    """Create a missing index file readable by its owner only: it holds the text of every screenshot
+    (chats, codes, passwords). SQLite gives the -wal and -shm files the same mode. An existing file
+    keeps its own. SQLite takes an empty file for an empty database."""
+    try:
+        os.close(os.open(db_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        pass
 
 
 def is_placeholder(con) -> bool:

@@ -19,6 +19,9 @@ formats are opened (`images.supported_formats`), whatever the file is called: a 
 opens, PostScript named `.png` is an error and never reaches Ghostscript, which Pillow would otherwise
 run on it.
 
+A new index file is readable by its owner only (mode 600; SQLite gives its `-wal` and `-shm` files the
+same): it holds the text of every screenshot. An existing file keeps its mode.
+
 The schema and the full-text index already have a `description` column, empty so far: room for
 descriptions written by a vision model, for images that are hard to classify.
 
