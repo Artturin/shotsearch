@@ -903,6 +903,9 @@ def test_a_fifo_or_device_named_like_an_image_is_skipped_not_waited_on(tmp_path,
     """Opening a FIFO waits for a writer, and /dev/zero never ends: hashing either one hung the scan
     for good, where the cancel token is not seen. Only regular files are indexed or opened."""
     import os
+    import sys
+    if sys.platform == "win32":  # skipped there already (posix_only); this tells the type checker
+        return
     pics = tmp_path / "pics"
     make_image(pics / "red.png")
     fifo = pics / "stuck.png"
