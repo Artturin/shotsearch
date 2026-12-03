@@ -349,6 +349,30 @@ def test_an_image_that_fails_in_a_reembed_is_recorded_as_failed_and_can_be_retri
     assert names(app.search(SearchQuery("green", SearchMode.SEMANTIC, limit=1))) == ["green.png"]
 
 
+def test_an_image_on_an_unmounted_drive_during_a_reembed_is_embedded_again_once_it_is_back(app, tmp_path):
+    """Its file cannot be found, so it loses its embedding. `index` keeps it while the drive is away,
+    and its size and mtime are unchanged once it is back: unrecorded, it dropped out of description
+    search for good. It is recorded as failed, so --retry-errors embeds it again."""
+    drive, local = tmp_path / "mnt" / "drive", tmp_path / "local"
+    on_drive = make_image(drive / "shots" / "red.png", "red", (8, 8))
+    make_image(local / "blue.png", "blue", (8, 8))
+    app.index(opts(drive, local))
+    (drive / "shots").rename(tmp_path / "away")  # unmounted: the mount point is empty
+
+    report = app.reembed(V2)
+    assert report.applied and report.missing == [str(on_drive)]
+    error = app.get_image(on_drive).error
+    assert error and V2 in error
+    report = app.index(opts(drive, local))
+    assert report.plan.missing == [] and report.plan.held_back  # the drive looks unmounted: kept
+
+    (tmp_path / "away").rename(drive / "shots")  # mounted again
+    assert app.index(opts(drive, local)).analysed == 0  # unchanged on disk: plain `index` leaves it
+    assert app.index(opts(drive, local, retry_errors=True)).analysed == 1
+    assert app.get_image(on_drive).error is None and embedding_sizes(app) == {10}
+    assert names(app.search(SearchQuery("red", SearchMode.SEMANTIC, limit=1))) == ["red.png"]
+
+
 def test_reembed_without_embeddings_is_not_needed(app):
     report = app.reembed(V2)
     assert not report.needed and not report.applied and report.model_from is None

@@ -189,7 +189,9 @@ ss index --redo-ocr DIR     # after changing ocr: redo only the images with text
   warns until `reembed` is run. `reembed` recomputes only embeddings and categories (OCR, most of the
   indexing time, is not repeated), keeps search working on the old embeddings until it is finished, and
   continues where it stopped if interrupted. Searching with a model other than the index's is not
-  possible.
+  possible. An image whose file is not found loses its embedding (it is still found by text) and is
+  recorded as failed: it may only be out of reach, on a drive that is not mounted, and then `index`
+  keeps it and, once it is back, counts it as unchanged. `index --retry-errors` embeds it again.
 - **`device`**: `auto`, `cpu`, `cuda`, ... for the embedding model.
 - **`ocr`**: RapidOCR parameters as they are. The ones above pick the recognition model. The default is
   PP-OCRv6 small, which is bundled and covers Latin scripts, Chinese and Japanese. Other models are

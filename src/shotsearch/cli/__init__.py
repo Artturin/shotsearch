@@ -326,8 +326,9 @@ def cmd_reembed(app: ShotSearch, args):
     late = f" ({report.caught_up} indexed while it ran)" if report.caught_up else ""
     print(f"index now uses {report.model_to}: embedded {report.embedded} image(s){late}{reused}")
     if report.missing:
-        warn(f"{len(report.missing)} image(s) are missing from disk and have no embedding now; "
-             f"`{PROG} index` drops them")
+        warn(f"{len(report.missing)} image(s) are missing from disk and have no embedding now: "
+             f"`{PROG} index` drops those that are gone; for those that are only out of reach (a drive "
+             f"that is not mounted), run `{PROG} index --retry-errors` once they are back")
     if report.errors:
         warn(f"{report.errors} image(s) could not be embedded; see `{PROG} stats --errors`, "
              f"retry with `{PROG} index --retry-errors`")

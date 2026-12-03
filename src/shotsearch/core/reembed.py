@@ -52,6 +52,11 @@ def _load(item: tuple[str, str], cancel: CancelToken | None):
         return h, path, None, f"{type(e).__name__}: {e}"
 
 
+def missing_error(target: str) -> str:
+    """The error recorded for an image whose file was not found when the index switched to `target`."""
+    return f"not found when the index switched to {target}, so it has no embedding"
+
+
 CATCH_UP_ROUNDS = 3  # times images that arrived during a run are embedded before giving up for now
 
 
@@ -166,6 +171,10 @@ def reembed(con, models: ModelManager, cats: dict[str, str], target: str, *, dry
                 # unchanged file is not analysed again, and --retry-errors looks for the error.
                 con.execute("UPDATE files SET error = (SELECT r.error FROM reembed r WHERE r.hash = files.hash) "
                             "WHERE error IS NULL AND hash IN (SELECT hash FROM reembed WHERE error IS NOT NULL)")
+                # The same for an image whose file was not found: it may only be out of reach (a drive
+                # that is not mounted), and `index` keeps it then. Once it is back, --retry-errors embeds it.
+                con.execute("UPDATE files SET error = ? WHERE error IS NULL AND hash IS NOT NULL "
+                            "AND hash NOT IN (SELECT hash FROM reembed)", (missing_error(target),))
                 set_meta(con, "embed_model", target)
                 set_meta(con, "categories", categories_fingerprint(cats))
                 con.execute("DELETE FROM reembed")

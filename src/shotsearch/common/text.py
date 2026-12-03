@@ -168,7 +168,9 @@ def describe_reembed(reembed: ReembedReport) -> list[str]:
         if reembed.caught_up:
             lines.append(f"  {reembed.caught_up} of them were indexed while it ran.")
         if reembed.missing:
-            lines.append(f"  {len(reembed.missing)} image(s) are missing from disk and have no embedding now.")
+            lines.append(f"  {len(reembed.missing)} image(s) are missing from disk and have no embedding now. "
+                         "They are listed as failed: if they are only out of reach (a drive that is not "
+                         "mounted), indexing with “Retry failed” embeds them once they are back.")
         if reembed.errors:
             lines.append(f"  {reembed.errors} image(s) could not be embedded; they are listed as failed, "
                          "and indexing with “Retry failed” tries them again.")

@@ -233,7 +233,7 @@ class ReembedReport:
     model_to: str
     to_embed: int = 0          # distinct images still to embed with the new model
     staged: int = 0            # already embedded by an earlier, interrupted run
-    missing: list[str] = field(default_factory=list)  # gone from disk: these lose their embedding
+    missing: list[str] = field(default_factory=list)  # not found: these lose their embedding, recorded as failed
     embedded: int = 0          # embedded by this run
     errors: int = 0            # of those, how many could not be read or embedded
     applied: bool = False      # the index now uses model_to
