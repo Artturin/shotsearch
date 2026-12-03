@@ -5,6 +5,7 @@ import contextlib
 import functools
 import hashlib
 import os
+import stat
 import sys
 import time
 from collections.abc import Sequence
@@ -188,6 +189,9 @@ def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo
         try:
             st = p.stat()
         except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):  # a FIFO waits for a writer, /dev/zero never ends
+            plan.warnings.append(f"{key}: skipped, not a regular file")
             continue
         seen.add(key)
         row = rows.get(key)

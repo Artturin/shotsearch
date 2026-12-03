@@ -133,6 +133,9 @@ Re-running `index` is incremental:
 - Folders listed in `"exclude"` (see Profiles) or given with `--exclude` are not walked, with
   everything below them. What the index already has there is removed, even with `--keep-missing`. A
   path to index that is inside one is skipped with a warning.
+- Only regular files are indexed (symlinks to them too). A FIFO or a device with an image name is
+  skipped with a warning: opening a FIFO waits for a writer, `/dev/zero` never ends, and a scan stuck
+  there could not be cancelled.
 - `--force` re-analyses everything under the given paths, e.g. to add OCR text to images first indexed
   with `--no-ocr`.
 - OCR is nearly all of the indexing time. `-j N` sets how many images are loaded and OCR'd in parallel

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import functools
+import os
+import stat
 from pathlib import Path
 
 from shotsearch.core.config import IMAGE_EXTS
@@ -46,10 +48,12 @@ def _flatten(im):
 
 
 def _open(path: Path):
-    """Image.open of the `supported_formats` only, refusing an image over MAX_IMAGE_PIXELS before any
-    of it is decoded. Pillow itself only warns up to twice its limit: a 95 kB PNG can say it is
-    28000x28000 and then take gigabytes, times the images loaded in parallel."""
+    """Image.open of a regular file in one of the `supported_formats`, refusing an image over
+    MAX_IMAGE_PIXELS before any of it is decoded. Pillow itself only warns up to twice its limit: a
+    95 kB PNG can say it is 28000x28000 and then take gigabytes, times the images loaded in parallel."""
     from PIL import Image
+    if not stat.S_ISREG(os.stat(path).st_mode):  # a FIFO waits for a writer, /dev/zero never ends
+        raise OSError(f"{path}: not a regular file")
     formats = supported_formats()  # also registers the HEIF opener (reembed doesn't plan first)
     Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
     im = Image.open(path, formats=formats)
