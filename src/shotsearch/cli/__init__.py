@@ -61,6 +61,7 @@ from shotsearch.core import (
     default_db,
     default_jobs,
     list_profiles,
+    load_image,
     resolve_profile,
     selected_profile_name,
 )
@@ -255,6 +256,20 @@ def cmd_show(app: ShotSearch, args):
     if r.description:
         print(f"\n{s.b}Description{s.r}\n{shown(r.description, newlines=True)}")
     print(f"\n{s.b}Text{s.r}\n{shown(r.ocr_text, newlines=True) or s.d + '(none)' + s.r}")
+    return 0
+
+
+def cmd_thumbnail(_app: None, args):
+    """The image shotsearch reads from a file, as PNG on stdout: a video's frame (the one Thunar
+    shows), an image upright. Opens no index (needs_app=False). `pick` previews videos with it."""
+    if sys.stdout is None or sys.stdout.isatty():
+        die(f"not writing a PNG to the terminal; redirect it: {PROG} thumbnail PATH > frame.png")
+    try:
+        im = load_image(Path(args.path))
+    except Exception as e:  # noqa: BLE001 - whatever stops it being read, as `index` records it
+        die(f"{args.path}: {type(e).__name__}: {e}")
+    im.save(sys.stdout.buffer, "PNG", compress_level=1)  # for a pipe: fast rather than small
+    sys.stdout.buffer.flush()
     return 0
 
 
@@ -540,6 +555,11 @@ def build_parser():
     p = sub.add_parser("show", help="show what is stored for an image")
     p.add_argument("path")
     p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser("thumbnail", help="write the image read from a file as PNG to stdout: for a video, "
+                                         "the frame it is indexed by")
+    p.add_argument("path")
+    p.set_defaults(func=cmd_thumbnail, needs_app=False)
 
     p = sub.add_parser("stats", help="index summary")
     p.add_argument("--errors", action="store_true", help="list images that failed")

@@ -31,8 +31,10 @@ frame, as libffmpegthumbnailer does.
 - Speed: a keyframe needs no decoding of the frames before it: 10-45 ms per video, against 90-470 ms
   for the `ffmpegthumbnailer` program.
 - Phone videos are turned upright by their display matrix.
-- That frame is OCR'd, embedded, categorised, and shown as the preview in the GUI and TUI. `width`
-  and `height` are its size, and the pixel limit for images applies to it.
+- That frame is OCR'd, embedded, categorised, and shown as the preview in the GUI, the TUI and
+  `pick`. chafa cannot read videos, so `pick`'s preview pipes `shotsearch thumbnail` into it when it
+  fails on the file. `width` and `height` are the frame's size, and the pixel limit for images
+  applies to it.
 - Like an image, a new or changed video is hashed (sha256) whole, which reads all of a large one.
 
 FFmpeg also tells a format from the content. A video is opened only with the demuxers of those
@@ -123,6 +125,7 @@ ss search -k 100 --json "error"      # more results, machine-readable (includes 
 ss search -0 -t receipt | xargs -0 ls -l   # paths for other programs, exact (--paths: one per line)
 ss pick "error"                      # fzf with image previews (chafa, else `shotsearch show`); not on Windows
 ss show PATH
+ss thumbnail PATH > frame.png        # the image read from a file: for a video, the frame it is indexed by
 ss stats --errors
 ss prune -n                          # index entries whose file is gone (index does this too)
 ```

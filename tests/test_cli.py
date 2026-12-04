@@ -4,7 +4,7 @@ import os
 import sys
 
 import pytest
-from conftest import CATEGORIES, make_image, posix_only
+from conftest import CATEGORIES, colour_of, make_image, make_video, posix_only
 
 from shotsearch import cli
 
@@ -287,6 +287,72 @@ def test_pick_pipes_results_through_fzf(run, pics, monkeypatch):
     code, out, _ = run("pick", "-c", "greenish")
     assert (code, out) == (0, f"{pics / 'green.png'}\n")
     assert seen["cmd"][0] == "fzf" and "chafa" in seen["cmd"][seen["cmd"].index("--preview") + 1]
+
+
+@posix_only("`pick` is not supported on Windows")
+def test_pick_previews_videos_through_thumbnail(run, tmp_path, monkeypatch):
+    """chafa cannot read videos, but reads an image from stdin: when it fails on the file, the
+    preview pipes `thumbnail`'s frame into it. Images keep going to chafa directly."""
+    import shlex
+    import subprocess
+    from io import BytesIO
+
+    from PIL import Image
+    pics = tmp_path / "pics"
+    image = make_image(pics / "red.png")
+    video = make_video(pics / "clip one.mp4", 30)
+    run("index", pics)
+    seen = {}
+    real_run = subprocess.run  # the module's own: picker.subprocess.run is replaced below
+
+    def fake_fzf(cmd, input, **kw):
+        seen["preview"] = cmd[cmd.index("--preview") + 1]
+        return type("Proc", (), {"stdout": "", "returncode": 130})()
+    monkeypatch.setattr("shotsearch.cli.picker.shutil.which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr("shotsearch.cli.picker.subprocess.run", fake_fzf)
+    run("pick", "-t", "picture")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stdin_copy = tmp_path / "chafa-stdin"
+    (bin_dir / "chafa").write_text(  # reads images named .png, and stdin
+        '#!/bin/sh\nfor a; do last=$a; done\n'
+        f'if [ "$last" = - ]; then cat > {shlex.quote(str(stdin_copy))}; echo piped; exit 0; fi\n'
+        'case $last in *.png) echo "file $last";; *) echo "Unknown file format" >&2; exit 2;; esac\n')
+    (bin_dir / "chafa").chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+           "FZF_PREVIEW_COLUMNS": "40", "FZF_PREVIEW_LINES": "20"}
+
+    def preview(path):  # as fzf runs it: {} becomes the quoted path
+        cmd = seen["preview"].replace("{}", shlex.quote(str(path)))
+        return real_run(["sh", "-c", cmd], env=env, capture_output=True, text=True, check=False)
+    out = preview(image)
+    assert (out.returncode, out.stdout) == (0, f"file {image}\n")
+    out = preview(video)
+    assert (out.returncode, out.stdout) == (0, "piped\n"), out.stderr
+    frame = Image.open(BytesIO(stdin_copy.read_bytes()))
+    assert (frame.format, frame.size, colour_of(frame.convert("RGB"))) == ("PNG", (64, 48), "blue")
+
+
+def test_thumbnail_writes_the_frame_a_video_is_indexed_by(tmp_path, capsysbinary, monkeypatch):
+    from io import BytesIO
+
+    from PIL import Image
+    video = make_video(tmp_path / "clip.mp4", 30)
+    assert cli.main(["thumbnail", str(video)]) == 0
+    frame = Image.open(BytesIO(capsysbinary.readouterr().out))
+    assert (frame.format, frame.size, colour_of(frame.convert("RGB"))) == ("PNG", (64, 48), "blue")
+    (tmp_path / "concat.mp4").write_text("ffconcat version 1.0\nfile 'clip.mp4'\n")
+    with pytest.raises(SystemExit) as e:
+        cli.main(["thumbnail", str(tmp_path / "concat.mp4")])
+    out = capsysbinary.readouterr()
+    assert (e.value.code, out.out) == (2, b"")
+    assert out.err.decode().startswith(f"shotsearch: error: {tmp_path / 'concat.mp4'}: ValueError: not a video")
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["thumbnail", str(video)])
+    out = capsysbinary.readouterr()
+    assert (e.value.code, out.out) == (2, b"")
+    assert b"not writing a PNG to the terminal" in out.err
 
 
 @posix_only("`pick` is not supported on Windows")

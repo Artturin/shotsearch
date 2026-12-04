@@ -22,7 +22,9 @@ def pick(results: list[SearchResult], db_path: Path, null: bool = False) -> int:
     if not fzf_available():
         die("fzf is not installed")
     if shutil.which("chafa"):
-        preview = "chafa --size=${FZF_PREVIEW_COLUMNS}x${FZF_PREVIEW_LINES} {}"
+        # chafa cannot read videos: their frame comes from `thumbnail`, through a pipe
+        chafa = "chafa --size=${FZF_PREVIEW_COLUMNS}x${FZF_PREVIEW_LINES}"
+        preview = f"{chafa} {{}} 2>/dev/null || {shlex.quote(sys.executable)} -m shotsearch thumbnail {{}} | {chafa} -"
     else:
         preview = f"{shlex.quote(sys.executable)} -m shotsearch --db {shlex.quote(str(db_path))} show {{}}"
     proc = subprocess.run(
