@@ -134,6 +134,39 @@ def make_image(path, colour="red", size=(8, 8)):
     return path
 
 
+SEGMENT = 3  # seconds of each colour in make_video's videos
+
+
+def make_video(path, seconds, keyframe_every=SEGMENT, rotation=0, size=(64, 48), fps=10):
+    """An MPEG-4 video, red, green and blue in turn for SEGMENT seconds each, with a keyframe every
+    `keyframe_every` seconds (none in between) and a white square in its top-left corner.
+    `rotation`: degrees counterclockwise in its display matrix, as phones write it."""
+    import av
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("mpeg4", rate=fps)
+        stream.width, stream.height = size
+        stream.pix_fmt = "yuv420p"
+        stream.codec_context.gop_size = keyframe_every * fps
+        stream.codec_context.options = {"sc_threshold": "1000000000"}  # no extra keyframes at colour changes
+        if rotation:
+            stream.set_display_rotation(rotation)
+        for i in range(seconds * fps):
+            im = Image.new("RGB", size, list(COLOURS.values())[i // (SEGMENT * fps) % 3])
+            im.paste((255, 255, 255), (0, 0, size[0] // 4, size[1] // 4))
+            for packet in stream.encode(av.VideoFrame.from_image(im)):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    return path
+
+
+def colour_of(im, xy=None) -> str:
+    """Which of COLOURS a pixel of `im` (default: its centre) is closest to; video coding shifts them a bit."""
+    px = im.getpixel(xy or (im.width // 2, im.height // 2))
+    return min(COLOURS, key=lambda name: sum(abs(a - b) for a, b in zip(px, COLOURS[name])))
+
+
 CATEGORIES = {"reddish": "a red picture", "greenish": "a green picture", "bluish": "a blue picture"}
 
 

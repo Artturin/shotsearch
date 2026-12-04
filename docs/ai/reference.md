@@ -19,6 +19,27 @@ formats are opened (`images.supported_formats`), whatever the file is called: a 
 opens, PostScript named `.png` is an error and never reaches Ghostscript, which Pillow would otherwise
 run on it.
 
+Videos (`config.VIDEO_EXTS`: `.mp4 .m4v .mov .mkv .webm .avi .wmv .asf .flv .mpg .mpeg .m2ts .mts .3gp
+.3g2 .ogv`; not `.ts`, which is usually TypeScript) are indexed by one frame, read with PyAV, whose
+wheels bundle FFmpeg (`core/video.py`). It is the frame Thunar shows. Thunar's video thumbnails come
+from tumbler's ffmpeg plugin (it outranks the GStreamer one). That plugin has libffmpegthumbnailer
+seek to 15% of the duration in whole seconds, after the start time, and take the first keyframe from
+there. A video too short for that (under 7 s), or with no keyframe after that point, gives its first
+frame, as libffmpegthumbnailer does.
+- The frames are pixel for pixel the ones `ffmpegthumbnailer -s 0 -t 15%` writes, without the film
+  strip tumbler draws over them, which would be read as text and embedded.
+- Speed: a keyframe needs no decoding of the frames before it: 10-45 ms per video, against 90-470 ms
+  for the `ffmpegthumbnailer` program.
+- Phone videos are turned upright by their display matrix.
+- That frame is OCR'd, embedded, categorised, and shown as the preview in the GUI and TUI. `width`
+  and `height` are its size, and the pixel limit for images applies to it.
+- Like an image, a new or changed video is hashed (sha256) whole, which reads all of a large one.
+
+FFmpeg also tells a format from the content. A video is opened only with the demuxers of those
+extensions (`video.DEMUXERS`) and only from local files (`protocol_whitelist=file`). So a concat
+script or an HLS playlist named `.mp4` is an error, and FFmpeg never reads the files or URLs it
+names. Pillow's own `.mpg` plugin, which cannot decode, is not used either.
+
 A new index file is readable by its owner only (mode 600; SQLite gives its `-wal` and `-shm` files the
 same): it holds the text of every screenshot. An existing file keeps its mode.
 

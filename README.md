@@ -66,6 +66,9 @@ image, so it takes a while. After that, run the same `index` command whenever
 you like: it only looks at new and changed files, and notices files you moved,
 renamed or deleted. Add `-n` to see what it would do without doing it.
 
+Videos are indexed too, by one frame each: the one Thunar shows as their
+thumbnail.
+
 ## Searching
 
 ```sh

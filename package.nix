@@ -24,6 +24,7 @@
   transformers,
   sentencepiece,
   torch,
+  av,
 
   pyside6,
   textual,
@@ -86,6 +87,7 @@ buildPythonApplication {
     transformers
     sentencepiece
     torch
+    av
   ]
   ++ lib.optionals withGui guiDeps
   ++ lib.optionals withTui tuiDeps;

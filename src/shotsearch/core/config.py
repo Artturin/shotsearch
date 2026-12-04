@@ -18,6 +18,9 @@ KNOWN_MODELS = (
     "google/siglip2-so400m-patch14-384",
 )
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"})
+# Indexed by one frame each (core/video.py). Not .ts: that is far more often TypeScript than MPEG-TS.
+VIDEO_EXTS = frozenset({".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".asf", ".flv", ".mpg",
+                        ".mpeg", ".m2ts", ".mts", ".3gp", ".3g2", ".ogv"})
 SEARCH_POOL = 50  # candidates taken from each retriever before fusion
 RRF_K = 60
 # Bump when classify() or the way prompts are embedded changes: labels stored

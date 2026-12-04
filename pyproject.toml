@@ -12,6 +12,7 @@ dependencies = [
     "onnxruntime>=1.18",
     "transformers>=4.49",   # first release with SigLIP 2
     "sentencepiece>=0.2",
+    "av>=14",               # PyAV: one frame of each video (its wheels bundle FFmpeg)
 ]
 
 [project.optional-dependencies]
