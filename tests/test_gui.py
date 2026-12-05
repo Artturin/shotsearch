@@ -12,7 +12,7 @@ from conftest import CATEGORIES, StubEmbedder, Stubs, make_image
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 
-from PySide6.QtCore import QLoggingCategory, QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QLoggingCategory, QProcess, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QKeySequence, QPixmap
 from PySide6.QtWidgets import QInputDialog, QLabel, QListView
 
@@ -31,7 +31,7 @@ from shotsearch.core import (
     ocr_model_params,
     resolve_profile,
 )
-from shotsearch.gui import MainWindow
+from shotsearch.gui import MainWindow, opener
 from shotsearch.gui.app import configure_platform, profile_opener, quiet_known_qt_noise, starting_profile
 from shotsearch.gui.categories_dialog import CategoriesDialog
 from shotsearch.gui.images import decode_thumbnail
@@ -200,10 +200,74 @@ def test_selecting_a_result_fills_the_detail_pane(qtbot, indexed_window, pics):
     assert pane.text_edit.toPlainText() == "" and pane.path_label.text() == "" and pane.preview.pixmap().isNull()
 
 
-def test_detail_buttons_copy_and_open_the_folder(qtbot, indexed_window, pics, monkeypatch):
+class _Calls(list):
+    xdg_open_starts: list[bool]
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """What was opened, and how, without starting anything: ("xdg-open", path) or ("qt", path)."""
+    calls = _Calls()
+    xdg_open_starts = [True]  # set to [False] to act as if xdg-open is not installed
+
+    def start_detached(program, args):
+        calls.append((program, *args))
+        return xdg_open_starts[0], (4242 if xdg_open_starts[0] else -1)
+
+    monkeypatch.setattr(QProcess, "startDetached", start_detached)
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: calls.append(("qt", url.toLocalFile())) or True)
+    calls.xdg_open_starts = xdg_open_starts
+    return calls
+
+
+def test_opens_with_xdg_open_outside_a_sandbox(monkeypatch):
+    # Qt's openUrl goes through the desktop portal, which asks with an app chooser for every
+    # local file instead of using the default applications in mimeapps.list
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("SNAP", raising=False)
+    monkeypatch.setattr(opener.os.path, "exists", lambda p: False)
+    assert opener.uses_xdg_open()
+    monkeypatch.setattr(opener.os.path, "exists", lambda p: p == "/.flatpak-info")
+    assert not opener.uses_xdg_open()  # inside Flatpak the portal is the way out of the sandbox
+    monkeypatch.setattr(opener.os.path, "exists", lambda p: False)
+    monkeypatch.setenv("SNAP", "/snap/shotsearch/1")
+    assert not opener.uses_xdg_open()
+    monkeypatch.delenv("SNAP")
+    for platform in ("win32", "darwin"):
+        monkeypatch.setattr(sys, "platform", platform)
+        assert not opener.uses_xdg_open()
+
+
+def test_open_local_falls_back_to_qt_without_xdg_open(opened, monkeypatch):
+    monkeypatch.setattr(opener, "uses_xdg_open", lambda: True)
+    assert opener.open_local("/some/pic.png")
+    assert opened == [("xdg-open", "/some/pic.png")]
+    opened.clear()
+    opened.xdg_open_starts[0] = False
+    assert opener.open_local("/some/pic.png")
+    assert opened == [("xdg-open", "/some/pic.png"), ("qt", "/some/pic.png")]
+    opened.clear()
+    monkeypatch.setattr(opener, "uses_xdg_open", lambda: False)
+    assert opener.open_local("/some/pic.png")
+    assert opened == [("qt", "/some/pic.png")]
+
+
+def test_double_click_and_open_folder_use_xdg_open(qtbot, indexed_window, pics, opened, monkeypatch):
+    monkeypatch.setattr(opener, "uses_xdg_open", lambda: True)
     w = indexed_window
-    opened = []
-    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url) or True)
+    search(qtbot, w, "green picture", SearchMode.TEXT, expect=1)
+    index = w.results_model.index(0)
+    w.results_view.setCurrentIndex(index)
+    w.results_view.activated.emit(index)  # double click or Enter
+    assert opened == [("xdg-open", str(pics / "green.png"))]
+    opened.clear()
+    w.open_folder_action.trigger()
+    assert opened == [("xdg-open", str(pics))]
+
+
+def test_detail_buttons_copy_and_open_the_folder(qtbot, indexed_window, pics, opened, monkeypatch):
+    monkeypatch.setattr(opener, "uses_xdg_open", lambda: False)
+    w = indexed_window
     search(qtbot, w, "green picture", SearchMode.TEXT, expect=1)
     w.results_view.setCurrentIndex(w.results_model.index(0))
     qtbot.waitUntil(lambda: w.detail_pane.text_edit.toPlainText() == "green picture", timeout=WAIT)
@@ -214,7 +278,7 @@ def test_detail_buttons_copy_and_open_the_folder(qtbot, indexed_window, pics, mo
     qtbot.mouseClick(w.detail_pane.copy_text_button, Qt.MouseButton.LeftButton)
     assert clipboard.text() == "green picture"
     qtbot.mouseClick(w.detail_pane.open_folder_button, Qt.MouseButton.LeftButton)
-    assert opened == [QUrl.fromLocalFile(str(pics))]  # the folder, not the file
+    assert opened == [("qt", str(pics))]  # the folder, not the file
 
 
 def test_shortcuts(qtbot, indexed_window, pics):

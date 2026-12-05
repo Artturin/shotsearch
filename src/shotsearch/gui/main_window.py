@@ -5,8 +5,8 @@ import functools
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QModelIndex, QSettings, QSize, Qt, QUrl, Slot
-from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QDesktopServices, QGuiApplication, QKeySequence
+from PySide6.QtCore import QByteArray, QModelIndex, QSettings, QSize, Qt, Slot
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import QDialog, QDockWidget, QInputDialog, QMainWindow, QSplitter, QVBoxLayout, QWidget
 
 from shotsearch.common.actions import CategoriesOutcome, SettingsOutcome
@@ -29,6 +29,7 @@ from shotsearch.core import (
 from shotsearch.gui.categories_dialog import CategoriesDialog
 from shotsearch.gui.detail_pane import DetailPane
 from shotsearch.gui.index_panel import IndexPanel
+from shotsearch.gui.opener import open_local
 from shotsearch.gui.plain import plain_label, plain_tooltip
 from shotsearch.gui.results import ResultsModel, ResultsView
 from shotsearch.gui.search_bar import SearchBar
@@ -370,7 +371,7 @@ class MainWindow(QMainWindow):
     @Slot(QModelIndex)
     def on_result_activated(self, index: QModelIndex):
         result = self.results_model.result_at(index)  # double click or Enter: open the image itself
-        if result and not QDesktopServices.openUrl(QUrl.fromLocalFile(result.path)):
+        if result and not open_local(result.path):
             self.statusBar().showMessage(f"Could not open {result.path}")
 
     @Slot()
@@ -384,7 +385,9 @@ class MainWindow(QMainWindow):
     def on_open_folder_triggered(self):
         result = self.results_view.current_result()
         if result:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(result.path).parent)))
+            folder = Path(result.path).parent
+            if not open_local(str(folder)):
+                self.statusBar().showMessage(f"Could not open {folder}")
 
     # -- slots: actions --------------------------------------------------------- #
 

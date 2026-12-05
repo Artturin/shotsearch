@@ -5,8 +5,8 @@ import functools
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QPainter, QPalette, QPixmap
+from PySide6.QtCore import QRectF, QSize, Qt, Signal, Slot
+from PySide6.QtGui import QGuiApplication, QImage, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QPlainTextEdit,
@@ -21,6 +21,7 @@ from shotsearch.common.overview import lookup
 from shotsearch.common.text import category_label, match_label
 from shotsearch.core import ImageRecord, SearchResult, ShotSearch
 from shotsearch.gui.images import decode_scaled
+from shotsearch.gui.opener import open_local
 from shotsearch.gui.plain import plain_label
 from shotsearch.gui.workers import Task, TaskRunner
 
@@ -207,5 +208,5 @@ class DetailPane(QWidget):
     def on_open_folder_clicked(self):
         if self._path:
             folder = Path(self._path).parent
-            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            if not open_local(str(folder)):
                 self.message.emit(f"Could not open {folder}")

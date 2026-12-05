@@ -273,6 +273,11 @@ profile.
   result limit; results as a thumbnail grid; a detail pane with a larger preview, the OCR text, and
   buttons to copy the path or text and to open the folder in the file manager. Double-click opens the
   image.
+- Opening a file or folder (`gui/opener.py`): on Linux and the BSDs the GUI runs `xdg-open`, which opens
+  the default application from `mimeapps.list`. It does not use `QDesktopServices.openUrl`: Qt 6 hands
+  that to the desktop portal whenever one is on the session bus, and the portal shows an app chooser
+  for every local file until the same app was picked three times for that file type. Inside Flatpak
+  or Snap, on Windows and on macOS, and when `xdg-open` cannot be started, the GUI uses Qt's way.
 - `Ctrl+F` focuses the search field, `Ctrl+I` opens the index panel, `Ctrl+,` the settings, `Ctrl+C` on
   a result copies its path.
 - Index panel: folder, dry run, progress with the current file, cancel, and a summary. A cancelled run
