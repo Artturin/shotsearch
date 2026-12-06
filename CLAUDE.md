@@ -34,6 +34,9 @@ Textual.
   that changes only Markdown files (`README.md`, `docs/`, `CLAUDE.md`) needs neither: nothing reads them.
 - After a change to threads, timers or closing an index, run the GUI and TUI test files several times,
   also under load.
+- CI also runs the tests on Windows. In tests, compare paths as `Path` objects, or as the exact object
+  handed to the API (a `QUrl`, an argument list). Don't compare a string from Qt (`toLocalFile()`,
+  `QDir`) with `str(Path)`: on Windows Qt writes forward slashes, `str(Path)` backslashes.
 
 ## Principles the code relies on
 
