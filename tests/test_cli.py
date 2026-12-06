@@ -75,7 +75,7 @@ def test_index_dry_run_then_real(run, pics, tmp_path):
         "       0 unchanged",
     ]
     assert f"  analyse  {pics / 'blue.png'}" in out
-    assert out.splitlines()[-1] == "  would load OCR + google/siglip2-base-patch16-224 and analyse 5 image(s)"
+    assert out.splitlines()[-1] == "  would load OCR + google/siglip2-large-patch16-256 and analyse 5 image(s)"
     assert not (tmp_path / "index.db").exists()
 
     code, out, err = run("index", pics)
@@ -162,7 +162,7 @@ def test_show_and_stats(run, pics):
 
     code, out, err = run("stats", "--errors")
     assert code == 0 and err == ""
-    assert out.splitlines()[1:5] == ["model      google/siglip2-base-patch16-224",
+    assert out.splitlines()[1:5] == ["model      google/siglip2-large-patch16-256",
                                      "images     5 (5 with text, 0 errors)", "categories:",
                                      "  reddish               3   avg score 1.00"]
 
@@ -210,8 +210,8 @@ def test_errors_exit_with_a_message_not_a_traceback(run, pics, tmp_path):
     run("index", pics)
     code, _, err = run("index", "--model", "other/model", pics)
     assert code == 2 and err == (
-        "shotsearch: error: index was built with google/siglip2-base-patch16-224; mixing embedding models "
-        "breaks search. Use --model google/siglip2-base-patch16-224, switch the index with "
+        "shotsearch: error: index was built with google/siglip2-large-patch16-256; mixing embedding models "
+        "breaks search. Use --model google/siglip2-large-patch16-256, switch the index with "
         "`shotsearch reembed --model other/model`, or start a new index with --db.\n")
 
 

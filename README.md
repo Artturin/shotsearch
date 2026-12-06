@@ -139,7 +139,7 @@ shotsearch --profile memes search monday
 ## How it works
 
 [RapidOCR](https://github.com/RapidAI/RapidOCR) reads the text,
-[SigLIP 2](https://huggingface.co/google/siglip2-base-patch16-224) works out
+[SigLIP 2](https://huggingface.co/google/siglip2-large-patch16-256) works out
 what the image shows and which category fits it best, and SQLite stores it all
 in one file.
 

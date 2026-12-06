@@ -663,7 +663,7 @@ def test_models_screen_shows_settings_and_previews_before_running(indexed, stubs
             screen = await open_screen(pilot, "m", "ModelsScreen")
             await until(pilot, lambda: "Embedding model" in static_text(screen, "#models-info"))
             info = static_text(screen, "#models-info")
-            assert "(not set: the index decides)" in info and "the index uses  google/siglip2-base-patch16-224" in info
+            assert "(not set: the index decides)" in info and "the index uses  google/siglip2-large-patch16-256" in info
             assert "The index uses the configured embedding model." in info
             assert "Excluded          (none)" in info
             await pilot.press("escape")
@@ -680,7 +680,7 @@ def test_models_screen_shows_settings_and_previews_before_running(indexed, stubs
             await pilot.press("r")
             await until(pilot, lambda: screen.armed == "reembed")
             assert f"to {v2}: 5 image(s) to embed again" in static_text(screen, "#outcome")
-            assert indexed.stats().model == "google/siglip2-base-patch16-224"  # the preview wrote nothing
+            assert indexed.stats().model == "google/siglip2-large-patch16-256"  # the preview wrote nothing
             await pilot.press("enter")
             await until(pilot, lambda: indexed.stats().model == v2 and not screen.busy)
             assert f"The index now uses {v2}: embedded 5 image(s)." in static_text(screen, "#outcome")

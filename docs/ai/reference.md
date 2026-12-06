@@ -9,7 +9,7 @@ code when behaviour changes, and keep the README short.
 | Stage | Model | Notes |
 |---|---|---|
 | OCR | RapidOCR (PP-OCRv6 small, bundled ONNX) | no download, CPU is fine |
-| Embeddings | SigLIP 2 (`google/siglip2-base-patch16-224`) | downloaded from Hugging Face on first run |
+| Embeddings | SigLIP 2 (`google/siglip2-large-patch16-256`) | downloaded from Hugging Face on first run; others in Configuration |
 | Categories | zero-shot against prompts in `categories.json` | change them any time, no re-indexing |
 | Storage | SQLite: FTS5 trigram index + float32 vectors | `~/.local/share/shotsearch/index.db` (Windows: `%LOCALAPPDATA%\shotsearch`) |
 
@@ -204,7 +204,7 @@ defaults.
 
 ```json
 {
-  "embedding_model": "google/siglip2-base-patch16-256",
+  "embedding_model": "google/siglip2-so400m-patch14-384",
   "device": "auto",
   "ocr": { "Rec.ocr_version": "PP-OCRv5", "Rec.model_type": "mobile", "Rec.lang_type": "korean" }
 }
@@ -234,6 +234,35 @@ ss index --redo-ocr DIR     # after changing ocr: redo only the images with text
 - Flags override the file for one run: `--model`, `--device`, and `--ocr-params` (merged over `ocr`).
 - In the GUI the same settings are under File > Settings (`Ctrl+,`): Preview is a dry run, Apply writes
   the file and re-embeds if the model changed.
+
+### Choosing the embedding model
+
+The default for a new index is `google/siglip2-large-patch16-256` (`config.DEFAULT_MODEL`). An index
+keeps the model it was built with until `reembed --model` (or `embedding_model` and `reembed`). The
+models the GUI offers (`config.KNOWN_MODELS`):
+
+| `google/siglip2-…` | Parameters | Weights, fp32 (≈ RAM) | CPU per image | CPU per query | ImageNet zero-shot | COCO text→image R@1 |
+|---|---|---|---|---|---|---|
+| `base-patch16-224` | 375M | 1.5 GB | 0.05 s | 32 ms | 78.2 | 52.1 |
+| `base-patch16-256` | 375M | 1.5 GB | 0.07 s | 30 ms | 79.1 | 53.2 |
+| `base-patch16-384` | 375M | 1.5 GB | 0.17 s | 29 ms | 80.6 | 54.6 |
+| `large-patch16-256` (default) | 882M | 3.5 GB | 0.21 s | 106 ms | 82.5 | 54.7 |
+| `large-patch16-384` | 882M | 3.5 GB | 0.57 s | 110 ms | 83.1 | 55.3 |
+| `so400m-patch14-384` | 1136M | 4.5 GB | 0.97 s | 151 ms | 84.1 | 55.8 |
+
+- Quality: SigLIP 2 paper (arXiv 2502.14786), Table 1. COCO text→image recall is the benchmark closest
+  to a search, ImageNet zero-shot the one closest to categorising. The paper has no screenshot benchmark.
+- Speed, measured 2026-12-06 on a Ryzen 9 5900X (12 cores) with CPU torch: `get_image_features` in fp32
+  on batches of 16 (as `index` embeds), preprocessing included, over 64 screenshots and photos; the
+  query is one text embedding. The models were built from their configs with random weights, which
+  take the same time. OCR of the same images with 8 threads (`-j 8`) took 1.27 s per image, so on that
+  CPU base-224 adds about 4% to indexing, the default 16%, so400m 76%. OCR time depends on the images,
+  so these shares do too.
+- Parameters include the text tower and Gemma's 256k-token embedding table: base's image tower alone is
+  86M, large's 303M, so400m's 400M.
+- The number after `patch16-` is the side of the square the image is scaled to. Higher keeps more of a
+  screenshot's detail, and the time grows with the number of patches (196, 256, 576, 729 for so400m).
+- The command line loads the model for every search but `-t`: larger weights take longer to read.
 
 ## Profiles
 

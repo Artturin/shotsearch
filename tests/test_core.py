@@ -63,7 +63,7 @@ def test_index_analyses_and_labels_every_image(app, pics, stubs):
     events = []
     report = app.index(opts(pics), progress=events.append)
     assert (report.analysed, report.errors, report.cancelled, report.dry_run) == (5, 0, False, False)
-    assert len(report.plan.analyse) == 5 and report.plan.model == "google/siglip2-base-patch16-224"
+    assert len(report.plan.analyse) == 5 and report.plan.model == "google/siglip2-large-patch16-256"
 
     st = app.stats()
     assert (st.total, st.with_text, st.errors) == (5, 5, 0)
@@ -215,7 +215,7 @@ def test_index_errors(app, pics, tmp_path):
     app.index(opts(pics))
     with pytest.raises(ModelMismatchError) as e:
         app.index(opts(pics, model="other/model"), dry_run=True)
-    assert (e.value.stored, e.value.requested) == ("google/siglip2-base-patch16-224", "other/model")
+    assert (e.value.stored, e.value.requested) == ("google/siglip2-large-patch16-256", "other/model")
 
 
 # --------------------------------------------------------------------------- #
@@ -757,7 +757,7 @@ def test_model_is_loaded_once_and_stays_loaded(indexed, stubs):
     indexed.recategorize(dry_run=True)
     assert stubs.embedder_loads == 1
     assert indexed.models.status.state is ModelState.READY
-    assert indexed.models.is_loaded("google/siglip2-base-patch16-224")
+    assert indexed.models.is_loaded("google/siglip2-large-patch16-256")
 
 
 def test_concurrent_callers_share_one_load():

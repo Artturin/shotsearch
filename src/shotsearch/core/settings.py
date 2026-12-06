@@ -1,7 +1,7 @@
 """User settings: which models to use. Built-in defaults, or the user's config.json.
 
     {
-      "embedding_model": "google/siglip2-base-patch16-224",
+      "embedding_model": "google/siglip2-large-patch16-256",
       "device": "auto",
       "ocr": {"Rec.lang_type": "korean", "Rec.ocr_version": "PP-OCRv5", "Rec.model_type": "mobile"}
     }
