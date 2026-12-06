@@ -129,6 +129,39 @@ shotsearch --profile memes index ~/Pictures/Memes
 shotsearch --profile memes search monday
 ```
 
+## Choosing an image model
+
+The image model finds pictures by what they show and sorts them into
+categories; searching by text doesn't use it. Bigger models understand
+pictures better, but are slower and take more memory:
+
+| Model (`google/siglip2-…`) | Download and memory | Time per image on a CPU | Notes |
+|---|---|---|---|
+| `base-patch16-224` | 1.5 GB | 0.05 s | fastest, weakest |
+| `base-patch16-384` | 1.5 GB | 0.2 s | close to the default at search, weaker at categories and at languages other than English |
+| `large-patch16-256` | 3.5 GB | 0.2 s | the default: a good balance |
+| `so400m-patch14-384` | 4.5 GB | 1 s | the best |
+
+The times are from a 12-core desktop CPU. In the same test, reading the
+text took 1.3 s per image whichever model was used, so only the largest
+model makes indexing much slower. A GPU makes the image model's share
+smaller. The other models the desktop app lists fall in between.
+
+- Keep the default unless you have a reason not to.
+- With 8 GB of memory or less, take `base-patch16-384`.
+- For the best results, take `so400m-patch14-384`. Without a GPU,
+  indexing then takes about one and a half times as long.
+
+An index keeps the model it was built with. `shotsearch config` shows which
+one yours uses, and this switches it, keeping the text it already read:
+
+```sh
+shotsearch reembed --model google/siglip2-so400m-patch14-384
+```
+
+For a new index, set `embedding_model` in `config.json` before indexing. In
+the desktop app, both are under File > Settings.
+
 ## Where things are kept
 
 | | Linux | Windows |
