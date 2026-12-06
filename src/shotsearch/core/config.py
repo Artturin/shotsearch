@@ -9,9 +9,9 @@ from pathlib import Path
 PROG = "shotsearch"
 # For a new index. Large at 256 px: in the SigLIP 2 paper it scores 82.5 on ImageNet zero-shot and 54.7
 # on COCO text-to-image recall, against 78.2 and 52.1 for base at 224 px, most of the way to so400m at
-# 384 px (84.1, 55.8), and on a CPU it embeds an image in a fifth of so400m's time (about 0.2 s against
-# 1.0 s; OCR takes about 1.3 s). An index keeps the model it was built with: changing this only changes
-# what new indexes use. Details: docs/ai/reference.md, Configuration.
+# 384 px (84.1, 55.8), and on a CPU it embeds an image in under a quarter of so400m's time (about 0.2 s
+# against 0.9 s; OCR takes about 1.3 s). An index keeps the model it was built with: changing this only
+# changes what new indexes use. Details: docs/ai/reference.md, Configuration.
 DEFAULT_MODEL = "google/siglip2-large-patch16-256"
 # Offered by frontends when choosing an embedding model; any Hugging Face SigLIP id works.
 KNOWN_MODELS = (

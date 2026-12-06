@@ -140,7 +140,7 @@ pictures better, but are slower and take more memory:
 | `base-patch16-224` | 1.5 GB | 0.05 s | fastest, weakest |
 | `base-patch16-384` | 1.5 GB | 0.2 s | close to the default at search, weaker at categories and at languages other than English |
 | `large-patch16-256` | 3.5 GB | 0.2 s | the default: a good balance |
-| `so400m-patch14-384` | 4.5 GB | 1 s | the best |
+| `so400m-patch14-384` | 4.5 GB | 0.9 s | the best |
 
 The times are from a 12-core desktop CPU. In the same test, reading the
 text took 1.3 s per image whichever model was used, so only the largest
