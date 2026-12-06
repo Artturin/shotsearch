@@ -12,7 +12,7 @@ from conftest import CATEGORIES, StubEmbedder, Stubs, make_image
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 
-from PySide6.QtCore import QLoggingCategory, QProcess, QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QLoggingCategory, QProcess, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage, QKeySequence, QPixmap
 from PySide6.QtWidgets import QInputDialog, QLabel, QListView
 
@@ -206,7 +206,9 @@ class _Calls(list):
 
 @pytest.fixture
 def opened(monkeypatch):
-    """What was opened, and how, without starting anything: ("xdg-open", path) or ("qt", path)."""
+    """What was opened, and how, without starting anything: ("xdg-open", path) or ("qt", QUrl).
+
+    The QUrl as given: its toLocalFile() has forward slashes on Windows, unlike str(Path)."""
     calls = _Calls()
     xdg_open_starts = [True]  # set to [False] to act as if xdg-open is not installed
 
@@ -215,7 +217,7 @@ def opened(monkeypatch):
         return xdg_open_starts[0], (4242 if xdg_open_starts[0] else -1)
 
     monkeypatch.setattr(QProcess, "startDetached", start_detached)
-    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: calls.append(("qt", url.toLocalFile())) or True)
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: calls.append(("qt", url)) or True)
     calls.xdg_open_starts = xdg_open_starts
     return calls
 
@@ -245,11 +247,11 @@ def test_open_local_falls_back_to_qt_without_xdg_open(opened, monkeypatch):
     opened.clear()
     opened.xdg_open_starts[0] = False
     assert opener.open_local("/some/pic.png")
-    assert opened == [("xdg-open", "/some/pic.png"), ("qt", "/some/pic.png")]
+    assert opened == [("xdg-open", "/some/pic.png"), ("qt", QUrl.fromLocalFile("/some/pic.png"))]
     opened.clear()
     monkeypatch.setattr(opener, "uses_xdg_open", lambda: False)
     assert opener.open_local("/some/pic.png")
-    assert opened == [("qt", "/some/pic.png")]
+    assert opened == [("qt", QUrl.fromLocalFile("/some/pic.png"))]
 
 
 def test_double_click_and_open_folder_use_xdg_open(qtbot, indexed_window, pics, opened, monkeypatch):
@@ -278,7 +280,7 @@ def test_detail_buttons_copy_and_open_the_folder(qtbot, indexed_window, pics, op
     qtbot.mouseClick(w.detail_pane.copy_text_button, Qt.MouseButton.LeftButton)
     assert clipboard.text() == "green picture"
     qtbot.mouseClick(w.detail_pane.open_folder_button, Qt.MouseButton.LeftButton)
-    assert opened == [("qt", str(pics))]  # the folder, not the file
+    assert opened == [("qt", QUrl.fromLocalFile(str(pics)))]  # the folder, not the file
 
 
 def test_shortcuts(qtbot, indexed_window, pics):
