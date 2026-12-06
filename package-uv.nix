@@ -84,6 +84,7 @@ let
         src = lib.fileset.toSource {
           root = ./.;
           fileset = lib.fileset.unions [
+            ./LICENSE
             ./pyproject.toml
             ./README.md
             ./src
@@ -197,6 +198,7 @@ in
     };
     meta = old.meta // {
       mainProgram = "shotsearch";
+      license = lib.licenses.mit;
       platforms = lib.platforms.linux;
     };
   })

@@ -69,6 +69,7 @@ buildPythonApplication {
   src = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [
+      ./LICENSE
       ./pyproject.toml
       ./README.md
       ./src
@@ -129,6 +130,7 @@ buildPythonApplication {
   meta = {
     description = "OCR and semantic search and categorisation for screenshots and memes";
     homepage = "https://github.com/Artturin/shotsearch";
+    license = lib.licenses.mit;
     mainProgram = "shotsearch";
     platforms = lib.platforms.linux;
   };
