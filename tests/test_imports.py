@@ -23,10 +23,13 @@ def imported_modules(package: str) -> dict[str, set[str]]:
     return out
 
 
+NO_UI = ("argparse", "PySide6", "PyQt6", "textual", "textual_image", "rich", "curses", "tkinter",
+         "shotsearch.cli", "shotsearch.gui", "shotsearch.tui")
+
+
 @pytest.mark.parametrize(("package", "forbidden"), [
-    ("core", ("PySide6", "textual", "textual_image", "shotsearch.cli", "shotsearch.gui", "shotsearch.tui",
-              "shotsearch.common")),
-    ("common", ("PySide6", "textual", "textual_image", "shotsearch.cli", "shotsearch.gui", "shotsearch.tui")),
+    ("core", (*NO_UI, "shotsearch.common")),
+    ("common", NO_UI),
     ("tui", ("PySide6", "shotsearch.gui", "shotsearch.cli")),
     ("gui", ("textual", "textual_image", "shotsearch.tui", "shotsearch.cli")),
 ])

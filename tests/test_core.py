@@ -1023,24 +1023,13 @@ def test_load_thumbnail_fits_the_box_and_never_enlarges(tmp_path):
 # the core stays free of user-interface concerns
 # --------------------------------------------------------------------------- #
 
-UI_MODULES = {"argparse", "PySide6", "PyQt6", "textual", "rich", "curses", "tkinter", "shotsearch.cli",
-              "shotsearch.gui", "shotsearch.tui"}
-
-
-def test_core_does_not_print_exit_parse_arguments_or_import_a_ui():
+def test_core_does_not_print_exit_or_raise_systemexit():
+    """What the core may import (no UI, no argparse) is checked in test_imports.py."""
     files = sorted(Path(shotsearch.core.__file__).parent.glob("*.py"))
     assert len(files) >= 8
     for file in files:
         for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
             where = f"{file.name}:{getattr(node, 'lineno', '?')}"
-            if isinstance(node, ast.Import):
-                imported = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                imported = [node.module or ""]
-            else:
-                imported = []
-            for name in imported:
-                assert not any(name == m or name.startswith(m + ".") for m in UI_MODULES), f"{where} imports {name}"
             if isinstance(node, ast.Call):
                 func = ast.unparse(node.func)
                 assert func not in {"print", "input", "sys.exit", "exit", "quit", "os._exit"}, f"{where} calls {func}"
