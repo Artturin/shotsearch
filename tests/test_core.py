@@ -423,6 +423,42 @@ def test_recategorize_needs_embeddings_and_honours_cancel(app, pics):
     assert dump(app.db_path) == before
 
 
+def _while_labelling(monkeypatch, embedder, action):
+    """Run `action` once, as another process would, while recategorize embeds the category prompts."""
+    original = embedder.texts
+
+    def texts(texts):
+        monkeypatch.setattr(embedder, "texts", original)
+        action()
+        return original(texts)
+    monkeypatch.setattr(embedder, "texts", texts)
+
+
+def test_recategorize_labels_the_embeddings_it_stores_the_labels_with(app, pics, stubs, monkeypatch):
+    app.index(opts(pics))
+    blue = app.get_image(pics / "blue.png")
+
+    def reanalyse_red1_as_blue():  # another process: red1.png was replaced by a blue image
+        other = sqlite3.connect(app.db_path)
+        with other:
+            other.execute("UPDATE files SET embedding = (SELECT embedding FROM files WHERE id=?), "
+                          "category = 'bluish' WHERE path=?", (blue.id, str(pics / "red1.png")))
+        other.close()
+    _while_labelling(monkeypatch, stubs.embedder, reanalyse_red1_as_blue)
+    app.recategorize()
+    assert app.get_image(pics / "red1.png").category == "bluish"
+
+
+def test_recategorize_follows_a_reembed_that_switched_the_index_meanwhile(app, pics, stubs, monkeypatch):
+    app.index(opts(pics))
+    other = app.on_index(app.db_path)  # another writer on the same index
+    _while_labelling(monkeypatch, stubs.embedder, lambda: other.reembed("stub/model-v2"))
+    plan = app.recategorize(categories={"warm": "a red picture", "rest": "a green or blue picture"})
+    other.close()
+    assert plan.total == 5 and app.stats().model == "stub/model-v2"
+    assert {c.name: c.count for c in app.stats().categories} == {"warm": 3, "rest": 2}
+
+
 def test_write_categories_dry_run_and_init(app, tmp_path):
     path = app.categories_path
     original = path.read_text()

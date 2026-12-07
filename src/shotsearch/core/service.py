@@ -252,7 +252,6 @@ class ShotSearch:
 
         `categories` overrides categories.json, e.g. to preview unsaved edits with a dry run.
         """
-        import numpy as np
         if categories is not None:
             _categories.validate_categories(categories)
         con = self.db.connection(readonly=dry_run)
@@ -260,17 +259,50 @@ class ShotSearch:
         if not model:
             raise NoEmbeddingsError
         cats = self.categories() if categories is None else categories
+        if not has_embeddings(con):
+            return RecategorizePlan(total=0, changes=[], dry_run=dry_run)
+        if progress:
+            progress(ProgressEvent(Stage.MODELS, message="loading models"))
+        while True:
+            emb = self.models.embedder(model)  # can take minutes: not while holding the write lock
+            cat_emb = emb.texts(list(cats.values()))
+            # Reading the embeddings, labelling them and writing the labels is one transaction that
+            # holds the write lock (labelling is one matrix product, short next to the model load): an
+            # index run or a re-embed, maybe in another process, would otherwise change embeddings in
+            # between, and they would be stored with labels from the vectors they replaced.
+            con.execute("BEGIN" if dry_run else "BEGIN IMMEDIATE")
+            try:
+                stored = stored_model(con)
+                if stored != model:  # a re-embed switched the index meanwhile: label with its model
+                    con.rollback()
+                    if not stored:
+                        raise NoEmbeddingsError
+                    model = stored
+                    continue
+                plan = self._relabel(con, cats, emb, cat_emb, dry_run, progress, cancel)
+                if dry_run or plan.cancelled:
+                    con.rollback()
+                else:
+                    con.commit()
+                return plan
+            except BaseException:
+                if con.in_transaction:
+                    con.rollback()
+                raise
+
+    @staticmethod
+    def _relabel(con, cats, emb, cat_emb, dry_run, progress, cancel) -> RecategorizePlan:
+        """recategorize() inside its transaction: label every embedding, and write the labels unless
+        dry_run or cancelled. Commits nothing."""
+        import numpy as np
         rows = con.execute("SELECT id, category, embedding FROM files WHERE embedding IS NOT NULL").fetchall()
         plan = RecategorizePlan(total=len(rows), changes=[], dry_run=dry_run)
         if not rows:
             return plan
         if progress:
-            progress(ProgressEvent(Stage.MODELS, message="loading models"))
-        emb = self.models.embedder(model)
-        if progress:
             progress(ProgressEvent(Stage.RECATEGORIZE, total=len(rows)))
         mat = np.frombuffer(b"".join(r["embedding"] for r in rows), dtype=np.float32).reshape(len(rows), -1)
-        new = classify(mat, emb.texts(list(cats.values())), list(cats), emb.scale)
+        new = classify(mat, cat_emb, list(cats), emb.scale)
         changes: dict[tuple, int] = {}
         for r, (cat, _) in zip(rows, new):
             if r["category"] != cat:
@@ -281,10 +313,9 @@ class ShotSearch:
             plan.cancelled = True
             return plan
         if not dry_run:
-            with con:
-                con.executemany("UPDATE files SET category=?, category_score=? WHERE id=?",
-                                [(c, s, r["id"]) for r, (c, s) in zip(rows, new)])
-                set_meta(con, "categories", _categories.categories_fingerprint(cats))
+            con.executemany("UPDATE files SET category=?, category_score=? WHERE id=?",
+                            [(c, s, r["id"]) for r, (c, s) in zip(rows, new)])
+            set_meta(con, "categories", _categories.categories_fingerprint(cats))
         if progress:
             progress(ProgressEvent(Stage.RECATEGORIZE, current=len(rows), total=len(rows)))
         return plan

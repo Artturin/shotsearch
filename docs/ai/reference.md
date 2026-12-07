@@ -193,6 +193,10 @@ ss recategorize             # apply (uses stored embeddings, takes seconds)
   `"terminal": "a screenshot of a terminal window with text"`. Try a new prompt with
   `recategorize -n`: one prompt can take images from another category (a "still frame from a video"
   took photos).
+- `recategorize` reads the embeddings, labels them and writes the labels in one transaction that holds
+  the index's write lock (labelling is one matrix product; the model is loaded before it), so an index
+  run or a re-embed in another process cannot change embeddings in between. If a re-embed switched the
+  index's model meanwhile, it labels with that model.
 - The number shown next to a category is how clearly it won against the other categories (softmax,
   0 to 1).
 - `index` and `stats` warn when `categories.json` has changed since the images were labelled.
