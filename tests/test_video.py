@@ -1,10 +1,7 @@
-"""Videos: indexed and shown by one frame, the one Thunar shows for them."""
-import os
-import sys
-import threading
-
+"""Videos: indexed and shown by one frame, the one Thunar shows for them. A FIFO named like a
+video is tested with the image one in test_core.py."""
 import pytest
-from conftest import SEGMENT, colour_of, make_image, make_video, posix_only
+from conftest import SEGMENT, colour_of, make_image, make_video
 from PIL import Image
 
 from shotsearch.core import IndexOptions, SearchMode, SearchQuery, load_image, load_thumbnail
@@ -78,31 +75,6 @@ def test_a_video_over_the_pixel_limit_is_refused(videos, monkeypatch):
     for load in (load_image, lambda p: load_thumbnail(p, (8, 8))):
         with pytest.raises(Image.DecompressionBombError, match="3072 pixels"):
             load(videos["long"])
-
-
-@posix_only("Windows has no FIFOs")
-def test_a_fifo_named_like_a_video_is_not_waited_on(tmp_path):
-    if sys.platform == "win32":  # skipped there already (posix_only); this tells the type checker
-        return
-    fifo = tmp_path / "stuck.mp4"
-    os.mkfifo(fifo)
-    out = {}
-
-    def work():
-        for load in (load_image, lambda p: load_thumbnail(p, (8, 8))):
-            with pytest.raises(OSError, match="not a regular file"):
-                load(fifo)
-        out["done"] = True
-    thread = threading.Thread(target=work, daemon=True)
-    thread.start()
-    thread.join(10)
-    try:
-        assert out.get("done"), "stuck on the FIFO"
-    finally:
-        try:  # let a reader that is stuck in open() go
-            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-        except OSError:
-            pass
 
 
 def test_videos_are_indexed_and_found_by_their_frame(tmp_path, videos, app):

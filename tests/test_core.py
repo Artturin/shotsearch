@@ -957,23 +957,25 @@ def test_a_file_in_another_format_is_refused_and_never_reaches_ghostscript(tmp_p
 
 
 @posix_only("Windows has no FIFOs or /dev/zero")
-def test_a_fifo_or_device_named_like_an_image_is_skipped_not_waited_on(tmp_path, app):
+def test_a_fifo_or_device_named_like_an_image_or_video_is_skipped_not_waited_on(tmp_path, app):
     """Opening a FIFO waits for a writer, and /dev/zero never ends: hashing either one hung the scan
-    for good, where the cancel token is not seen. Only regular files are indexed or opened."""
+    for good, where the cancel token is not seen. Only regular files are indexed or opened. A video
+    (told by its name) is opened by another path than an image, so there is a FIFO of each."""
     import os
     import sys
     if sys.platform == "win32":  # skipped there already (posix_only); this tells the type checker
         return
     pics = tmp_path / "pics"
     make_image(pics / "red.png")
-    fifo = pics / "stuck.png"
-    os.mkfifo(fifo)
+    fifos = [pics / "stuck.png", pics / "stuck.mp4"]
+    for fifo in fifos:
+        os.mkfifo(fifo)
     symlink_or_skip(pics / "zero.png", "/dev/zero")
     out = {}
 
     def work():
         out["report"] = app.index(opts(pics))
-        for path in (fifo, pics / "zero.png"):
+        for path in (*fifos, pics / "zero.png"):
             for load in (load_image, lambda p: load_thumbnail(p, (8, 8))):
                 with pytest.raises(OSError, match="not a regular file"):
                     load(path)
@@ -982,15 +984,17 @@ def test_a_fifo_or_device_named_like_an_image_is_skipped_not_waited_on(tmp_path,
     thread.start()
     thread.join(10)
     try:
-        assert out.get("done"), "stuck on the FIFO or /dev/zero"
+        assert out.get("done"), "stuck on a FIFO or /dev/zero"
     finally:
-        try:  # let a reader that is stuck in open() go
-            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-        except OSError:
-            pass
+        for fifo in fifos:
+            try:  # let a reader that is stuck in open() go
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
     report = out["report"]
     assert report.analysed == 1 and report.errors == 0
-    assert sorted(w.split(":")[0] for w in report.plan.warnings) == [str(fifo), str(pics / "zero.png")]
+    assert sorted(w.split(":")[0] for w in report.plan.warnings) == sorted(
+        [*map(str, fifos), str(pics / "zero.png")])
     assert [r.path for r in app.search(SearchQuery("red", SearchMode.SEMANTIC))] == [str(pics / "red.png")]
 
 
