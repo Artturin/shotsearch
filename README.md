@@ -9,6 +9,8 @@ Everything runs on your own computer: your images never leave it.
 
 You can use it from the command line, a desktop app or a terminal app.
 
+![The desktop app: a search for "a cat" shows two cat photos first, then screenshots, with the first photo enlarged on the right](https://raw.githubusercontent.com/Artturin/shotsearch/screenshots/gui-search.png)
+
 ## Install
 
 ### Linux
@@ -80,6 +82,8 @@ shotsearch search -c meme monday         # within one category
 shotsearch pick error                    # choose from the results in fzf, with previews
 ```
 
+![Two searches on the command line: "cat sleeping on a bed" lists the cat photos first; a text search for "slurp" finds a screenshot of a script](https://raw.githubusercontent.com/Artturin/shotsearch/screenshots/cli-search.png)
+
 A few things worth knowing:
 
 - Text search finds parts of words too: "voic" finds "invoice".
@@ -97,6 +101,8 @@ shotsearch tui
 
 Both show your results with previews and let you index folders, edit the
 categories and switch profiles. The desktop app also changes the settings.
+
+![The terminal app in kitty: a screenshot of a README next to the text read from it](https://raw.githubusercontent.com/Artturin/shotsearch/screenshots/tui-detail.png)
 
 The terminal app shows images in kitty and in terminals with Sixel support,
 and coarse coloured blocks elsewhere. The keys are listed at the bottom of the
