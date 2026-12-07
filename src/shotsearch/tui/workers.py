@@ -16,6 +16,7 @@ from textual.message_pump import MessagePump
 from shotsearch.core import ModelStatus, ProgressEvent
 
 if TYPE_CHECKING:
+    from shotsearch.core import ShotSearch
     from shotsearch.tui.app import ShotSearchApp
 
 
@@ -96,7 +97,7 @@ class Tasks:
         # asyncio.run joins on the way out, so quitting waited for a model load (minutes when it
         # downloads). The process ending releases whatever is still running; see tasks_left_running.
         threading.Thread(target=_run_task, args=(app, self, kind, request, fn, with_progress, token,
-                                                 app.task_started()),
+                                                 app.task_started(), app.core),
                          name=f"shotsearch-{kind}", daemon=True).start()
         return True
 
@@ -109,7 +110,7 @@ def _post(target: MessagePump, message: Message):
 
 
 def _run_task(app, target, kind: str, request: int, fn: Callable, with_progress: bool,
-              write_token: int | None, task_id: int):
+              write_token: int | None, task_id: int, core: ShotSearch):
     try:
         if with_progress:
             result = fn(progress=lambda event: _post(target, TaskProgress(kind, request, event)))
@@ -120,6 +121,10 @@ def _run_task(app, target, kind: str, request: int, fn: Callable, with_progress:
     else:
         _post(target, TaskFinished(kind, request, result))
     finally:
+        # This thread's connections to the index the task was started on (connections are kept per
+        # thread, and every task has a thread of its own): else each would stay open until the
+        # index is closed. Before TaskEnded, after which the app may close that index.
+        core.db.close()
         _post(app, TaskEnded(task_id))
         if write_token is not None:
             _post(app, WriteDone(write_token))

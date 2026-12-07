@@ -97,6 +97,23 @@ def test_search_fills_the_list_and_the_preview_follows_the_cursor(indexed, pics)
     drive(scenario)
 
 
+def test_task_threads_close_their_connections_when_done(indexed, pics):
+    """Every task runs on a new thread, and the index keeps a connection per thread: a long session
+    left one open for each thread that had ever used it (where thread ids are not reused soon)."""
+    import threading
+
+    async def scenario():
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            await until(pilot, lambda: app.overview is not None)
+            await search(pilot, "red")
+            await until(pilot, lambda: app.main.results.current is not None and app.main.results.current.path
+                        in static_text(app.main, "#preview-info"))
+            await until(pilot, lambda: not app.tasks_left_running())
+            assert {thread for thread, _ in indexed.db._connections} <= {threading.get_ident()}
+    drive(scenario)
+
+
 SCREEN_KEYS = {"i": "IndexScreen", "m": "ModelsScreen", "c": "CategoriesScreen", "p": "ProfilesScreen",
                "exclamation_mark": "MessagesScreen"}
 
