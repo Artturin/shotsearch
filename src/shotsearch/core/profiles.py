@@ -12,8 +12,8 @@ Those are the Linux places ($XDG_CONFIG_HOME and $XDG_DATA_HOME move them). On W
 %APPDATA%\\shotsearch and %LOCALAPPDATA%\\shotsearch, unless the XDG variables are set.
 
 A named profile without a categories.json uses the default profile's. Its
-config.json is merged key by key over the default profile's, except "db" and
-"folders", which are always its own.
+config.json is merged key by key over the default profile's, except "db",
+"folders" and "exclude", which are always its own.
 """
 from __future__ import annotations
 
