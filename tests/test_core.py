@@ -103,6 +103,28 @@ def test_moved_file_keeps_its_analysis(app, pics, stubs):
     assert app.stats().total == 5
 
 
+def test_retry_errors_retries_a_failed_image_that_has_moved(app, pics, monkeypatch):
+    from shotsearch.core import indexer
+    original = indexer.load_image
+
+    def flaky(path):
+        if path.name == "green.png":
+            raise OSError("Host is down")
+        return original(path)
+    monkeypatch.setattr(indexer, "load_image", flaky)
+    app.index(opts(pics))
+    old = app.get_image(pics / "green.png")
+    assert old.error == "OSError: Host is down"
+    monkeypatch.setattr(indexer, "load_image", original)  # readable again, and moved meanwhile
+    (pics / "green.png").rename(pics / "sub" / "moved.png")
+
+    report = app.index(opts(pics, retry_errors=True))
+    assert len(report.plan.moved) == 1 and (report.analysed, report.errors) == (1, 0)
+    new = app.get_image(pics / "sub" / "moved.png")
+    assert (new.id, new.error, new.category) == (old.id, None, "greenish")
+    assert app.stats().total == 5
+
+
 def test_duplicates_copy_the_analysis(app, pics, stubs):
     # a duplicate of a file that is new in the same run, and later one of an indexed file
     (pics / "red1-copy.png").write_bytes((pics / "red1.png").read_bytes())

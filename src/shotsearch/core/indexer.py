@@ -173,6 +173,11 @@ def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo
     seen: set[str] = set()
     new: list[Item] = []
 
+    def needs_redo(row) -> bool:
+        """The options ask for this entry's analysis to be done again (also once its file has moved)."""
+        return force or (retry_errors and bool(row["error"])) or (
+            redo_ocr and row["ocr_settings"] is not None and row["ocr_settings"] != current_ocr)
+
     for n, p in enumerate(iter_images(roots, exts, frozenset(map(str, exclude)), skipped), 1):
         if cancel:
             cancel.raise_if_cancelled()
@@ -195,8 +200,7 @@ def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo
             continue
         seen.add(key)
         row = rows.get(key)
-        redo = bool(row) and (force or (retry_errors and bool(row["error"])) or (
-            redo_ocr and row["ocr_settings"] is not None and row["ocr_settings"] != current_ocr))
+        redo = bool(row) and needs_redo(row)
         if row and row["size"] == st.st_size and row["mtime"] == st.st_mtime:
             if redo:
                 plan.analyse.append(Item(p, row["hash"], st.st_size, st.st_mtime, row["id"]))
@@ -223,21 +227,29 @@ def make_plan(con, roots, exts, retry_errors: bool, force: bool = False, *, redo
     for r in missing + excluded:  # a file moved out of an excluded folder keeps its analysis
         missing_by_hash.setdefault(r["hash"], []).append(r)
     missing_ids = {r["id"] for r in missing + excluded}
-    # rows that will still exist afterwards and can donate their analysis
+    # rows that will still exist afterwards and can donate their analysis; not one that is to be
+    # analysed again (--redo-ocr): a copy would get the analysis that is being replaced
     donors = {}
     for r in rows.values():
-        if r["id"] not in missing_ids and r["hash"] and not r["error"]:
+        if r["id"] not in missing_ids and r["hash"] and not r["error"] and not needs_redo(r):
             donors.setdefault(r["hash"], r["id"])
 
     moved_ids = set()
+    # content this run analyses again: its new duplicates copy the new analysis afterwards (copies_after);
+    # with force each file is analysed itself
     new_hashes: dict[str, str] = {}
+    for it in [] if force else plan.analyse:
+        new_hashes.setdefault(it.hash, str(it.path))
     for it in new:
         cands = None if force else missing_by_hash.get(it.hash)  # force: don't reuse stored analysis
         if cands:
             r = cands.pop()
             moved_ids.add(r["id"])
             plan.moved.append((r["id"], r["path"], it))
-            if not r["error"]:
+            if needs_redo(r):  # moved, and analysed again at its new path (--retry-errors, --redo-ocr)
+                plan.analyse.append(Item(it.path, it.hash, it.size, it.mtime, r["id"]))
+                new_hashes.setdefault(it.hash, str(it.path))
+            elif not r["error"]:
                 donors.setdefault(it.hash, r["id"])  # later duplicates can copy from it
         elif it.hash in donors and not force:
             plan.copies.append((donors[it.hash], it))

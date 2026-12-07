@@ -160,6 +160,9 @@ Re-running `index` is incremental:
 
 - Unchanged files are skipped by size and mtime.
 - Moved, renamed or duplicated files are matched by sha256, and their OCR and embeddings are reused.
+  Not where the run asks for that analysis again: a moved file whose analysis failed is analysed again
+  at its new place with `--retry-errors`, one with text from other OCR settings with `--redo-ocr`, and
+  a new copy of such a file takes the new analysis once it is made.
 - Deleted files are dropped from the index. `--keep-missing` keeps them.
 - Folders listed in `"exclude"` (see Profiles) or given with `--exclude` are not walked, with
   everything below them. What the index already has there is removed, even with `--keep-missing`. A

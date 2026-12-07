@@ -491,6 +491,21 @@ def test_moved_and_copied_files_keep_their_ocr_settings(app, pics):
     assert app.pending().stale_ocr == 6
 
 
+def test_redo_ocr_redoes_moved_files_and_new_copies_of_stale_ones(app, pics, stubs):
+    app.index(opts(pics))
+    korean = {"Rec.lang_type": "korean"}
+    app.write_settings(Settings(ocr=korean))
+    (pics / "blue.png").rename(pics / "sub" / "moved.png")
+    (pics / "green-copy.png").write_bytes((pics / "green.png").read_bytes())
+    calls = stubs.ocr.calls
+
+    report = app.index(opts(pics, redo_ocr=True))
+    assert len(report.plan.moved) == 1 and len(report.plan.copies_after) == 1 and not report.plan.copies
+    assert report.analysed == 5 and stubs.ocr.calls == calls + 5  # the copy is not read: it copies green.png
+    assert set(ocr_settings_of(app).values()) == {ocr_fingerprint(korean)} and app.pending().stale_ocr == 0
+    assert app.stats().total == 6
+
+
 def test_index_from_before_the_column_existed_is_migrated(app, pics):
     app.db_path.parent.mkdir(parents=True)
     old = sqlite3.connect(app.db_path)
