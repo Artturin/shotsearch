@@ -5,9 +5,7 @@ text in your images and recognises what they show, so you can search for
 "cargo build failed" or "cat on a keyboard" and get the picture back. It can
 also sort them into categories you choose.
 
-Everything runs on your own computer: your images never leave it.
-
-You can use it from the command line, a desktop app or a terminal app.
+You can use it from the command line, a desktop app or a terminal.
 
 ![The desktop app: a search for "a cat" shows two cat photos first, then screenshots, with the first photo enlarged on the right](https://raw.githubusercontent.com/Artturin/shotsearch/screenshots/gui-search.png)
 
@@ -51,8 +49,8 @@ shotsearch gui
 ### AMD GPU
 
 On Linux, use `rocm` instead of `cpu` (on NixOS:
-`SHOTSEARCH_TORCH=rocm nix develop`, or `nix run .#shotsearch-uv-rocm`). Don't expect much: it makes indexing
-only about 10% faster, because reading the text happens mostly on the CPU.
+`SHOTSEARCH_TORCH=rocm nix develop`, or `nix run .#shotsearch-uv-rocm`).
+Don't expect much: it makes indexing only about 10% faster.
 
 ## Getting started
 
@@ -63,13 +61,12 @@ shotsearch index ~/Pictures/Screenshots ~/Pictures/Memes
 shotsearch search "cargo build failed"
 ```
 
-The first run downloads the image model from Hugging Face and reads every
-image, so it takes a while. After that, run the same `index` command whenever
-you like: it only looks at new and changed files, and notices files you moved,
-renamed or deleted. Add `-n` to see what it would do without doing it.
+The first run downloads the image model and reads every image, so it takes a
+while. After that, run the same `index` command whenever you like: it only
+looks at new and changed files, and notices files you moved, renamed or
+deleted. Add `-n` to see what it would do without doing it.
 
-Videos are indexed too, by one frame each: the one Thunar shows as their
-thumbnail.
+Videos are indexed too, by one frame each.
 
 ## Searching
 
@@ -124,7 +121,7 @@ Changing them doesn't need indexing again.
 
 `shotsearch config --init` writes a `config.json` you can edit to pick another
 image model, an OCR model for another language, or the GPU. After changing the
-image model, run `shotsearch reembed`; it keeps the text it already read.
+image model, run `shotsearch reembed`.
 
 Profiles keep separate indexes, say one for memes and one for work
 screenshots, each with its own folders:
@@ -148,10 +145,8 @@ pictures better, but are slower and take more memory:
 | `large-patch16-256` | 3.5 GB | 0.2 s | the default: a good balance |
 | `so400m-patch14-384` | 4.5 GB | 0.9 s | the best |
 
-The times are from a 12-core desktop CPU. In the same test, reading the
-text took 1.3 s per image whichever model was used, so only the largest
-model makes indexing much slower. A GPU makes the image model's share
-smaller. The other models the desktop app lists fall in between.
+The times are from a 12-core desktop CPU. Reading the text takes longer
+than any of them, so only the largest model makes indexing much slower.
 
 - Keep the default unless you have a reason not to.
 - With 8 GB of memory or less, take `base-patch16-384`.
@@ -159,7 +154,7 @@ smaller. The other models the desktop app lists fall in between.
   indexing then takes about one and a half times as long.
 
 An index keeps the model it was built with. `shotsearch config` shows which
-one yours uses, and this switches it, keeping the text it already read:
+one yours uses, and this switches it:
 
 ```sh
 shotsearch reembed --model google/siglip2-so400m-patch14-384
@@ -177,10 +172,9 @@ the desktop app, both are under File > Settings.
 
 ## How it works
 
-[RapidOCR](https://github.com/RapidAI/RapidOCR) reads the text,
+[RapidOCR](https://github.com/RapidAI/RapidOCR) reads the text and
 [SigLIP 2](https://huggingface.co/google/siglip2-large-patch16-256) works out
-what the image shows and which category fits it best, and SQLite stores it all
-in one file.
+what the image shows.
 
 ## Development
 
