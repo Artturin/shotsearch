@@ -787,6 +787,117 @@ def test_migration_adds_the_generation_and_its_triggers(indexed, pics):
         later.close()
 
 
+def test_concurrent_first_connect_does_not_fail_with_busy(tmp_path):
+    """Two connections opening a brand-new DB simultaneously must not hit a deferred-transaction
+    upgrade race (SQLITE_BUSY bypassing busy_timeout)."""
+    expected = {
+        "meta", "files", "reembed", "files_fts", "files_hash", "files_category",
+        "files_ai", "files_ad", "files_au",
+        "files_generation_ai", "files_generation_ad", "files_generation_au",
+    }
+
+    def run_once(db_path: Path, attempt: int):
+        barrier = threading.Barrier(6)
+        errors: list[Exception] = []
+        conns: list[sqlite3.Connection] = []
+        lock = threading.Lock()
+
+        def worker():
+            try:
+                barrier.wait(timeout=5)
+                con = connect(db_path)
+                with lock:
+                    conns.append(con)
+            except (sqlite3.Error, threading.BrokenBarrierError) as exc:
+                with lock:
+                    errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15)
+        try:
+            assert not errors, f"attempt {attempt}: {errors!r}"
+            assert len(conns) == 6
+            objects = {r[0] for r in conns[0].execute("SELECT name FROM sqlite_master")}
+            assert expected <= objects
+        finally:
+            for c in conns:
+                c.close()
+
+    for attempt in range(5):
+        run_once(tmp_path / f"race_{attempt}.db", attempt)
+
+
+def test_connect_existing_db_does_not_wait_on_active_writer(tmp_path, monkeypatch):
+    from shotsearch.core import db as db_mod
+
+    db_path = tmp_path / "live.db"
+    connect(db_path).close()
+
+    holder = sqlite3.connect(db_path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    monkeypatch.setattr(db_mod, "BUSY_TIMEOUT_MS", 100)
+    try:
+        con = connect(db_path)
+        try:
+            assert con.execute("SELECT 1").fetchone()[0] == 1
+        finally:
+            con.close()
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+
+
+def test_connect_recreates_missing_schema_objects(tmp_path):
+    db_path = tmp_path / "partial.db"
+    con = connect(db_path)
+    with con:
+        con.execute("DROP TRIGGER files_generation_au")
+    con.close()
+
+    reopened = connect(db_path)
+    try:
+        names_ = {r[0] for r in reopened.execute("SELECT name FROM sqlite_master")}
+        assert "files_generation_au" in names_
+    finally:
+        reopened.close()
+
+
+def test_database_reader_does_not_hold_lock_during_connect(tmp_path, monkeypatch):
+    from shotsearch.core import db as db_mod
+    from shotsearch.core.db import Database
+
+    db_path = tmp_path / "reader_lock.db"
+    connect(db_path).close()
+    db = Database(db_path)
+    try:
+        db.reader()  # cache this thread's connection
+        entered = threading.Event()
+        proceed = threading.Event()
+        real_connect = db_mod.connect
+
+        def slow_connect(path, readonly=False):
+            entered.set()
+            proceed.wait(timeout=5)
+            return real_connect(path, readonly=readonly)
+
+        monkeypatch.setattr(db_mod, "connect", slow_connect)
+        t = threading.Thread(target=db.reader)
+        t.start()
+        assert entered.wait(timeout=5)
+        try:
+            # Another thread holding a cached reader must not block while t is inside connect()
+            assert db._lock.acquire(blocking=False), "Database.reader() held _lock during connect()"
+            db._lock.release()
+        finally:
+            proceed.set()
+            t.join(timeout=5)
+    finally:
+        db.close_all()
+
+
 def test_short_queries_match_percent_and_underscore_literally(app, tmp_path):
     """Queries whose words are all under 3 characters fall back to LIKE, where % and _ are wildcards."""
     con = app.db.writer()

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+import time
 from pathlib import Path
 
 from shotsearch.core.config import BUSY_TIMEOUT_MS
@@ -104,6 +105,34 @@ FROM files WHERE id=?
 LEGACY_OCR_SETTINGS = "CASE WHEN error IS NULL THEN '{}' END"
 
 
+_SCHEMA_OBJECTS = frozenset({
+    "meta", "files", "reembed", "files_fts",
+    "files_hash", "files_category",
+    "files_ai", "files_ad", "files_au",
+    "files_generation_ai", "files_generation_ad", "files_generation_au",
+})
+
+
+def _schema_complete(con: sqlite3.Connection) -> bool:
+    return _SCHEMA_OBJECTS <= {row[0] for row in con.execute("SELECT name FROM sqlite_master")}
+
+
+def _enable_wal(con: sqlite3.Connection):
+    """Switch to WAL mode, retrying on the lock-upgrade SQLITE_BUSY race when two connections
+    initialise a brand-new database at the same time (SQLite skips busy_timeout on upgrades)."""
+    if con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
+        return
+    deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000
+    while True:
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
 def connect(db_path: Path, readonly: bool = False) -> sqlite3.Connection:
     """Open one configured connection. `Database` hands these out per thread; tests use it directly."""
     if sqlite3.sqlite_version_info < (3, 34, 0):
@@ -129,10 +158,13 @@ def connect(db_path: Path, readonly: bool = False) -> sqlite3.Connection:
         con = sqlite3.connect(db_path, check_same_thread=False)
         try:
             con.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
-            con.execute("PRAGMA journal_mode=WAL")
-            # One transaction, so a reader sees all of a new index's tables or none. Where they
-            # exist already, it only reads: it does not wait for another process's write.
-            con.executescript(f"BEGIN; {SCHEMA} COMMIT;")
+            _enable_wal(con)
+            # One IMMEDIATE transaction, so concurrent first opens wait on busy_timeout instead
+            # of hitting a deferred-transaction upgrade race, and a reader sees all of a new
+            # index's tables or none. When every object already exists nothing is written, so
+            # opening an up-to-date index never waits on another process's write.
+            if not _schema_complete(con):
+                con.executescript(f"BEGIN IMMEDIATE; {SCHEMA} COMMIT;")
             _migrate(con)
         except BaseException:
             con.close()  # rolls back what the script had done
@@ -204,19 +236,25 @@ class Database:
         key = (threading.get_ident(), "ro")
         with self._lock:
             con = self._connections.get(key)
-            if con is not None and key in self._placeholders and self.path.exists():
-                real = connect(self.path, readonly=True)
-                if is_placeholder(real):  # the file is there, its tables not yet
-                    real.close()
-                else:  # the index has been created since: switch to the real file
-                    con.close()
-                    self._placeholders.discard(key)
-                    con = self._connections[key] = real
-            if con is None:
-                con = self._connections[key] = connect(self.path, readonly=True)
-                if is_placeholder(con):
-                    self._placeholders.add(key)
+            is_ph = key in self._placeholders
+        if con is not None and (not is_ph or not self.path.exists()):
             return con
+        # Open outside _lock (same as writer()): connect() may wait on busy_timeout.
+        fresh = connect(self.path, readonly=True)
+        fresh_is_ph = is_placeholder(fresh)
+        if con is not None and fresh_is_ph:  # the file is there, its tables not yet
+            fresh.close()
+            return con
+        with self._lock:
+            old = self._connections.get(key)
+            self._connections[key] = fresh
+            if fresh_is_ph:
+                self._placeholders.add(key)
+            else:
+                self._placeholders.discard(key)
+        if old is not None:
+            old.close()
+        return fresh
 
     def writer(self) -> sqlite3.Connection:
         """This thread's read-write connection; creates the index file if needed."""
