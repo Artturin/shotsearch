@@ -77,6 +77,45 @@ def test_a_video_over_the_pixel_limit_is_refused(videos, monkeypatch):
             load(videos["long"])
 
 
+def test_a_video_with_zero_header_dimensions_still_enforces_max_pixels(videos, monkeypatch):
+    """Some containers report 0x0 in codec_context until a frame is decoded: the limit must still
+    be enforced on the decoded frame before converting it to a PIL image."""
+    from shotsearch.core import video
+    real_open = video._open
+    real_stream = video._video_stream
+
+    class ZeroHeaderStream:
+        def __init__(self, real):
+            self._real = real
+            self.time_base = real.time_base
+            self.codec_context = type("Ctx", (), {"width": 0, "height": 0, "thread_count": 1})()
+
+    class ZeroHeaderContainer:
+        def __init__(self, real):
+            self._real = real
+            self.duration = real.duration
+            self.start_time = real.start_time
+
+        def __enter__(self):
+            self._real.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self._real.__exit__(*args)
+
+        def seek(self, target, stream, **kw):
+            return self._real.seek(target, stream=stream._real, **kw)
+
+        def decode(self, stream):
+            return self._real.decode(stream._real)
+
+    monkeypatch.setattr(video, "_open", lambda p: ZeroHeaderContainer(real_open(p)))
+    monkeypatch.setattr(video, "_video_stream", lambda c: ZeroHeaderStream(real_stream(c._real)))
+    for key in ("long", "short"):  # both the seek loop and the target-is-None loop
+        with pytest.raises(Image.DecompressionBombError, match="3072 pixels"):
+            video.load_frame(videos[key], max_pixels=100)
+
+
 def test_videos_are_indexed_and_found_by_their_frame(tmp_path, videos, app):
     pics = tmp_path / "pics"
     make_image(pics / "red.png", "red")

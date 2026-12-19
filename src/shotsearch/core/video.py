@@ -33,27 +33,33 @@ def load_frame(path: Path, max_pixels: int):
     return _upright(image, rotation)
 
 
+def _check_pixels(width: int, height: int, max_pixels: int):
+    from PIL import Image
+    pixels = width * height
+    if pixels > max_pixels:
+        raise Image.DecompressionBombError(
+            f"{width}x{height} is {pixels} pixels, more than the {max_pixels} allowed")
+
+
 def _frame(path: Path, max_pixels: int, seek: bool):
     """-> (RGB image, rotation), or None if the seek found no keyframe."""
     import av
-    from PIL import Image
     with _open(path) as container:
         stream = _video_stream(container)
         ctx = stream.codec_context
-        pixels = ctx.width * ctx.height
-        if pixels > max_pixels:
-            raise Image.DecompressionBombError(
-                f"{ctx.width}x{ctx.height} is {pixels} pixels, more than the {max_pixels} allowed")
+        _check_pixels(ctx.width, ctx.height, max_pixels)
         ctx.thread_count = 1  # one frame each, and the indexer decodes several videos at once
         target = _seek_target(container, stream) if seek else None
         if target is None:
             for frame in container.decode(stream):
+                _check_pixels(frame.width, frame.height, max_pixels)
                 return frame.to_image(), frame.rotation
             raise ValueError("no video frame could be decoded")
         try:
             container.seek(target, stream=stream, backward=False)  # to the next keyframe
             for n, frame in enumerate(container.decode(stream)):
                 if frame.key_frame:
+                    _check_pixels(frame.width, frame.height, max_pixels)
                     return frame.to_image(), frame.rotation
                 if n >= KEYFRAME_PATIENCE:
                     break
