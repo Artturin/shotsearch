@@ -146,6 +146,11 @@ Output for other programs (`--json`, `--paths`, `-0`) stays exact.
   then those where they start a word, then the rest.
 - Hybrid search takes only whole words and word starts from the text: "cat" inside "notification" is
   no sign of a cat. With `-w` both take only whole words.
+- Words under 3 characters cannot use the trigram index. In mixed queries (e.g. `"exit 0"`, `"go
+  error"`), text search and `-w` still check every word against the candidates from the longer words;
+  plain hybrid search ignores the short words on the text side so stopwords like `"a"` in `"a cat"`
+  do not drop text hits. When every word is under 3 characters, search falls back to a literal `LIKE`
+  substring match.
 - On the command line, modes that use embeddings load SigLIP on every run, a few seconds. The GUI and
   TUI load it once and keep it.
 - Embedding search always has a "closest" image, so it returns results even for nonsense queries.

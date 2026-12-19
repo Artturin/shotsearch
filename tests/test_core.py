@@ -967,10 +967,43 @@ def test_whole_words_only(app, tmp_path):
     (["notification", "Cat"], ["cat"], "WORD"),    # in either column: OCR text or description
     (["red redo"], ["red", "redo"], "WORD"),
     (["red covered"], ["red", "cove"], "WORD_START"),  # a hit is as good as its worst term
+    (["exit 1"], ["exit", "0"], "NONE"),
+    (["notification"], ["cat", "missing"], "NONE"),    # missing term beats an earlier INSIDE match
 ])
 def test_rate_finds_word_boundaries(texts, terms, expected):
     from shotsearch.core.search import Match, rate
     assert rate(texts, terms) is Match[expected]
+
+
+def test_mixed_short_tokens_filtered_in_text_and_whole_words_but_not_hybrid(app, tmp_path):
+    """Short (<3-char) tokens cannot use the FTS5 trigram index, so TEXT mode and whole_words
+    filter candidates on every query term; plain HYBRID keeps ignoring them for stopwords like 'a'."""
+    con = app.db.writer()
+    with con:
+        con.executemany("INSERT INTO files(path, ocr_text) VALUES (?, ?)", [
+            (str(tmp_path / "exit0.png"), "process finished with exit 0"),
+            (str(tmp_path / "exit10.png"), "process finished with exit 10"),
+            (str(tmp_path / "exit1.png"), "process finished with exit 1"),
+            (str(tmp_path / "go_err.png"), "go error: unexpected EOF"),
+            (str(tmp_path / "good_err.png"), "good error message"),
+            (str(tmp_path / "cargo_err.png"), "cargo error: failed"),
+            (str(tmp_path / "rust_err.png"), "rust error: failed"),
+            (str(tmp_path / "a_cat.png"), "a cat sat"),
+            (str(tmp_path / "the_cat.png"), "the cat sat"),
+            (str(tmp_path / "cat_only.png"), "cat sleeping"),
+        ])
+    # TEXT mode requires short tokens too, ranked whole-word -> word-start -> inside
+    assert names(app.search(SearchQuery("exit 0", SearchMode.TEXT))) == ["exit0.png", "exit10.png"]
+    assert names(app.search(SearchQuery("exit 0", SearchMode.TEXT, whole_words=True))) == ["exit0.png"]
+    assert names(app.search(SearchQuery("go error", SearchMode.TEXT))) == [
+        "go_err.png", "good_err.png", "cargo_err.png"]
+    assert names(app.search(SearchQuery("go error", SearchMode.TEXT, whole_words=True))) == ["go_err.png"]
+    # Plain HYBRID stays tolerant of short stopwords like "a" (no embeddings here -> text hits only)
+    assert set(names(app.search(SearchQuery("a cat", SearchMode.HYBRID)))) == {
+        "a_cat.png", "the_cat.png", "cat_only.png"}
+    # With whole_words=True, HYBRID also requires every query term as a whole word
+    assert names(app.search(SearchQuery("a cat", SearchMode.HYBRID, whole_words=True))) == ["a_cat.png"]
+    assert names(app.search(SearchQuery("exit 0", SearchMode.HYBRID, whole_words=True))) == ["exit0.png"]
 
 
 def test_text_search_limit_above_pool(app, tmp_path):

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
 class Match(enum.IntEnum):
     """Where a text hit has the words of the query. A hit is as good as its worst word."""
+    NONE = -1       # term missing from the text
     INSIDE = 0      # inside a word: "cat" in "notification"
     WORD_START = 1  # at the start of a word: "cat" in "catch"
     WORD = 2        # as a whole word
@@ -35,7 +36,7 @@ def _rate_term(text: str, term: str) -> Match:
     """Where `term` is in `text` at best (both in lower case). An end of the term that is not a
     word character (".nix", "c++") needs no word boundary there."""
     left, right = _is_word_char(term[0]), _is_word_char(term[-1])
-    best = Match.INSIDE
+    best = Match.NONE
     i = text.find(term)
     while i >= 0:
         if not (left and i and _is_word_char(text[i - 1])):
@@ -43,6 +44,8 @@ def _rate_term(text: str, term: str) -> Match:
             if not (right and end < len(text) and _is_word_char(text[end])):
                 return Match.WORD
             best = Match.WORD_START
+        elif best is Match.NONE:
+            best = Match.INSIDE
         i = text.find(term, i + 1)
     return best
 
@@ -53,23 +56,26 @@ def rate(texts, terms: list[str]) -> Match:
     texts = [t.lower() for t in texts]
     worst = Match.WORD
     for term in terms:
-        best = max(_rate_term(text, term) for text in texts)
-        if best is Match.INSIDE:
+        best = max((_rate_term(text, term) for text in texts), default=Match.NONE)
+        if best is Match.NONE:
             return best
         worst = min(worst, best)
     return worst
 
 
-def text_search(con, query, limit, category, least=Match.INSIDE):
-    """(id, snippet) of the images whose text has every term of `query`: those where the terms are
+def text_search(con, query, limit, category, least=Match.INSIDE, *, all_terms=True):
+    """(id, snippet) of the images whose text has the terms of `query`: those where the terms are
     whole words first, then word starts, then those with a term inside a word; within each, by
-    bm25. Hits that match worse than `least` are left out."""
+    bm25. Hits that match worse than `least` are left out. With `all_terms=True`, words shorter
+    than 3 characters (which cannot use the trigram index) are still checked against each hit."""
     cat_sql, cat_arg = (" AND f.category = ?", [category]) if category else ("", [])
-    terms = [t for t in query.split() if len(t) >= 3]  # trigram tokenizer: shorter terms can't use the index
-    if terms:
-        expr = fts_expr(terms)
+    query_words = query.split()
+    fts_terms = [t for t in query_words if len(t) >= 3]  # trigram tokenizer: shorter terms can't use the index
+    if fts_terms:
+        expr = fts_expr(fts_terms)
         rows = con.execute("SELECT f.id, f.ocr_text, f.description FROM files_fts JOIN files f ON f.id = files_fts.rowid "
                            f"WHERE files_fts MATCH ?{cat_sql} ORDER BY bm25(files_fts)", [expr, *cat_arg])
+        terms = query_words if all_terms else fts_terms
     else:  # every word too short for the trigram index: a substring match, with % and _ taken literally
         expr, terms = None, [query]
         like = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -213,7 +219,9 @@ def run_search(con, query: SearchQuery, models: ModelManager, cache: VectorCache
     # with even a poor embedding match on top it would outrank the best embedding matches
     least = (Match.WORD if query.whole_words else
              Match.WORD_START if query.mode is SearchMode.HYBRID else Match.INSIDE)
-    text_hits = [] if query.mode is SearchMode.SEMANTIC else text_search(con, text, pool, query.category, least)
+    all_terms = query.mode is SearchMode.TEXT or query.whole_words
+    text_hits = [] if query.mode is SearchMode.SEMANTIC else text_search(
+        con, text, pool, query.category, least, all_terms=all_terms)
     sem_hits = [] if query.mode is SearchMode.TEXT else semantic_search(
         con, text, pool, query.category, models, query.min_sim, cache)
 
