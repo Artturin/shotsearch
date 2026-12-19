@@ -74,7 +74,9 @@ class Embedder:
     """SigLIP (2) through transformers."""
 
     def __init__(self, model_name: str, device: str = "auto", *,
-                 on_download: Callable[[str], None] | None = None, download_progress: bool = False):
+                 on_download: Callable[[str], None] | None = None,
+                 on_download_done: Callable[[str, BaseException | None], None] | None = None,
+                 download_progress: bool = False):
         try:
             import torch
             from transformers import AutoImageProcessor, AutoModel, AutoTokenizer
@@ -87,7 +89,8 @@ class Embedder:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         self.torch, self.device, self.name = torch, device, model_name
         self._hf_logging = hf_logging
-        self._on_download, self._download_progress = on_download, download_progress
+        self._on_download, self._on_download_done = on_download, on_download_done
+        self._download_progress = download_progress
         # The tokenizer is not safe for concurrent use, and the image processor loads lazily;
         # a search may run on another thread while images are being indexed.
         self._lock = threading.Lock()
@@ -107,7 +110,15 @@ class Embedder:
                 self._on_download(self.name)
             if self._download_progress:
                 self._hf_logging.enable_progress_bar()
-            return cls.from_pretrained(self.name)
+            err: BaseException | None = None
+            try:
+                return cls.from_pretrained(self.name)
+            except BaseException as e:
+                err = e
+                raise
+            finally:
+                if self._on_download_done:
+                    self._on_download_done(self.name, err)
 
     def _norm(self, out):
         t = out if isinstance(out, self.torch.Tensor) else getattr(out, "pooler_output", out[0])
@@ -234,18 +245,36 @@ class ModelManager:
             if emb is not None:
                 return emb
             self._set_status(ModelStatus(ModelState.LOADING, model_name, f"loading {model_name}"))
+            loading = True
 
             def on_download(name: str):
                 self._set_status(ModelStatus(ModelState.LOADING, name, f"downloading {name}", downloading=True))
+
+            def on_download_done(name: str, err: BaseException | None):
+                if loading:
+                    return
+                with self._state_lock:
+                    if not (self._status.state is ModelState.LOADING and self._status.downloading
+                            and self._status.model == name):
+                        return
+                    status = (ModelStatus(ModelState.READY, name) if err is None
+                              else ModelStatus(ModelState.FAILED, name, f"{type(err).__name__}: {err}"))
+                    self._status = status
+                    listeners = list(self._listeners)
+                for listener in listeners:
+                    listener(status)
+
             try:
                 if self._embedder_factory:
                     emb = self._embedder_factory(model_name, self._device)
                 else:
                     emb = Embedder(model_name, self._device, on_download=on_download,
-                                   download_progress=self._download_progress)
+                                   on_download_done=on_download_done, download_progress=self._download_progress)
             except BaseException as e:
                 self._set_status(ModelStatus(ModelState.FAILED, model_name, f"{type(e).__name__}: {e}"))
                 raise
+            finally:
+                loading = False
             self._embedders[model_name] = emb
             self._set_status(ModelStatus(ModelState.READY, model_name))
             return emb

@@ -425,6 +425,173 @@ def test_a_device_change_does_not_wait_for_a_model_load(stubs):
     assert isinstance(embedder, StubEmbedder) and embedder.device == "cuda"
 
 
+def _stub_hf(monkeypatch, *, model_cached=True, tok_cached=True, proc_cached=False, on_proc_download=None):
+    """Stub torch and transformers so Embedder can be tested without loading real weights."""
+    import contextlib
+    import sys
+    import types
+
+    import numpy as np
+
+    class FakeTensor:
+        def __init__(self, arr):
+            self.arr = np.asarray(arr, dtype=np.float32)
+
+        def detach(self):
+            return self
+
+        def exp(self):
+            return FakeTensor(np.exp(self.arr))
+
+        def item(self):
+            return float(self.arr.item())
+
+        def norm(self, dim=-1, keepdim=True):
+            return FakeTensor(np.linalg.norm(self.arr, axis=dim, keepdims=keepdim))
+
+        def __truediv__(self, other):
+            return FakeTensor(self.arr / other.arr)
+
+        def float(self):
+            return self
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return self.arr
+
+    class FakeModel:
+        logit_scale = FakeTensor(np.array(1.0))
+
+        def eval(self):
+            return self
+
+        def to(self, device):
+            return self
+
+        def get_image_features(self, **kwargs):
+            return FakeTensor(np.ones((len(kwargs["images"]), 4), dtype=np.float32))
+
+    class FakeBatch(dict):
+        def to(self, device):
+            return self
+
+    def make_loader(cached, factory, on_download=None):
+        class Loader:
+            @staticmethod
+            def from_pretrained(name, *, local_files_only=False):
+                if local_files_only and not cached:
+                    raise OSError("not in cache")
+                if not local_files_only and on_download is not None:
+                    on_download(name)
+                return factory()
+        return Loader
+
+    def make_module(name, **attrs):
+        mod = types.ModuleType(name)
+        mod.__dict__.update(attrs)
+        return mod
+
+    torch_mod = make_module(
+        "torch",
+        Tensor=FakeTensor,
+        cuda=types.SimpleNamespace(is_available=lambda: False),
+        inference_mode=contextlib.nullcontext,
+    )
+    hf_logging = make_module(
+        "transformers.utils.logging",
+        set_verbosity_error=lambda: None,
+        disable_progress_bar=lambda: None,
+        enable_progress_bar=lambda: None,
+    )
+    hf_utils = make_module("transformers.utils", logging=hf_logging)
+    hf_mod = make_module(
+        "transformers",
+        AutoModel=make_loader(model_cached, FakeModel),
+        AutoTokenizer=make_loader(tok_cached, lambda: (lambda *a, **kw: FakeBatch())),
+        AutoImageProcessor=make_loader(
+            proc_cached,
+            lambda: (lambda images, return_tensors="pt": FakeBatch(images=images)),
+            on_download=on_proc_download,
+        ),
+        utils=hf_utils,
+    )
+
+    for mod_name, mod in [("torch", torch_mod), ("transformers", hf_mod),
+                          ("transformers.utils", hf_utils), ("transformers.utils.logging", hf_logging)]:
+        monkeypatch.setitem(sys.modules, mod_name, mod)
+
+
+def test_lazy_image_processor_download_restores_ready_status(monkeypatch):
+    _stub_hf(monkeypatch, model_cached=True, tok_cached=True, proc_cached=False)
+    mgr = ModelManager(device="cpu")
+    statuses = []
+    mgr.subscribe(statuses.append)
+
+    emb = mgr.embedder("m")
+    assert mgr.status.state is ModelState.READY and not mgr.status.downloading
+    emb.images([object()])
+    assert mgr.status.state is ModelState.READY and mgr.status.model == "m" and not mgr.status.downloading
+    assert [(s.state, s.downloading) for s in statuses] == [
+        (ModelState.LOADING, False),
+        (ModelState.READY, False),
+        (ModelState.LOADING, True),
+        (ModelState.READY, False),
+    ]
+
+
+def test_lazy_image_processor_download_failure_reports_failed_status(monkeypatch):
+    def fail(name):
+        raise RuntimeError("offline")
+
+    _stub_hf(monkeypatch, model_cached=True, tok_cached=True, proc_cached=False, on_proc_download=fail)
+    mgr = ModelManager(device="cpu")
+    emb = mgr.embedder("m")
+    with pytest.raises(RuntimeError, match="offline"):
+        emb.images([object()])
+    assert mgr.status.state is ModelState.FAILED and mgr.status.model == "m" and "offline" in mgr.status.message
+
+
+def test_unload_during_lazy_image_processor_download_is_not_overwritten(monkeypatch):
+    import threading
+
+    downloading, release = threading.Event(), threading.Event()
+
+    def slow_download(name):
+        downloading.set()
+        release.wait(5)
+
+    _stub_hf(monkeypatch, model_cached=True, tok_cached=True, proc_cached=False, on_proc_download=slow_download)
+    mgr = ModelManager(device="cpu")
+    emb = mgr.embedder("m")
+
+    thread = threading.Thread(target=lambda: emb.images([object()]))
+    thread.start()
+    assert downloading.wait(5)
+    assert mgr.status.state is ModelState.LOADING and mgr.status.downloading
+    mgr.unload("m")
+    assert mgr.status.state is ModelState.NOT_LOADED
+    release.set()
+    thread.join(5)
+    assert mgr.status.state is ModelState.NOT_LOADED
+
+
+def test_initial_model_download_does_not_flash_ready_before_tokenizer_loads(monkeypatch):
+    _stub_hf(monkeypatch, model_cached=False, tok_cached=False, proc_cached=False)
+    mgr = ModelManager(device="cpu")
+    statuses = []
+    mgr.subscribe(statuses.append)
+
+    mgr.embedder("m")
+    assert [s.state for s in statuses] == [
+        ModelState.LOADING,
+        ModelState.LOADING,
+        ModelState.LOADING,
+        ModelState.READY,
+    ]
+
+
 # --------------------------------------------------------------------------- #
 # OCR settings
 # --------------------------------------------------------------------------- #
