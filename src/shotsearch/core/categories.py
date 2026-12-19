@@ -12,7 +12,7 @@ from shotsearch.core.types import CategoriesDiff
 
 def validate_categories(data, path: Path | None = None) -> dict[str, str]:
     if not isinstance(data, dict) or not data or not all(
-        isinstance(k, str) and isinstance(v, str) and v.strip() for k, v in data.items()
+        isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip() for k, v in data.items()
     ):
         raise CategoriesError('expected a JSON object like {"name": "prompt", ...}', path)
     return data

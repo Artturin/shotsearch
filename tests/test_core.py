@@ -484,7 +484,9 @@ def test_write_categories_dry_run_and_init(app, tmp_path):
     assert json.loads(path.read_text()) == DEFAULT_CATEGORIES
 
 
-@pytest.mark.parametrize("content", ["{broken", "[]", "{}", '{"a": ""}', '{"a": 1}'])
+@pytest.mark.parametrize("content", [
+    "{broken", "[]", "{}", '{"a": ""}', '{"a": 1}', '{"": "a cat"}', '{"   ": "a cat"}',
+])
 def test_invalid_categories_file(app, content):
     app.categories_path.write_text(content)
     with pytest.raises(CategoriesError) as e:
