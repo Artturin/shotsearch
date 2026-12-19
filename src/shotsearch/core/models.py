@@ -167,8 +167,8 @@ class ModelManager:
     Safe to call from several threads: a load happens under a lock, so concurrent
     callers wait for and share the same instance. `status` describes the embedding
     model (the slow one); listeners are called on whichever thread changed it.
-    `set_device` never waits for that lock (it is called on the GUI thread when a
-    profile is opened, and a load can take minutes).
+    `set_device` and `is_loaded` never wait for that lock (they may be called on a
+    UI thread, and a load can take minutes).
     """
 
     def __init__(self, device: str = "auto", *, download_progress: bool = False,
@@ -236,7 +236,7 @@ class ModelManager:
             if device is None or device == self._device:
                 return
             self._device = device
-        self._embedders.clear()
+            self._embedders.clear()
         self._set_status(ModelStatus())
 
     def embedder(self, model_name: str) -> EmbedderLike:
@@ -275,7 +275,8 @@ class ModelManager:
                 raise
             finally:
                 loading = False
-            self._embedders[model_name] = emb
+            with self._state_lock:
+                self._embedders[model_name] = emb
             self._set_status(ModelStatus(ModelState.READY, model_name))
             return emb
 
@@ -289,7 +290,8 @@ class ModelManager:
             return engine
 
     def is_loaded(self, model_name: str) -> bool:
-        with self._locked():
+        """Whether `model_name` is loaded right now. Never waits for a load in progress."""
+        with self._state_lock:
             return model_name in self._embedders
 
     def set_device(self, device: str):
@@ -307,9 +309,10 @@ class ModelManager:
     def unload(self, model_name: str):
         """Forget a loaded embedding model, e.g. after the index was switched to another one."""
         with self._locked():
-            if self._embedders.pop(model_name, None) is None:
-                return
-            remaining = next(iter(self._embedders), None)
+            with self._state_lock:
+                if self._embedders.pop(model_name, None) is None:
+                    return
+                remaining = next(iter(self._embedders), None)
             self._set_status(ModelStatus(ModelState.READY, remaining) if remaining else ModelStatus())
 
 

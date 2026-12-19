@@ -592,6 +592,42 @@ def test_initial_model_download_does_not_flash_ready_before_tokenizer_loads(monk
     ]
 
 
+def test_is_loaded_does_not_wait_for_in_progress_load():
+    import threading
+
+    loading, release = threading.Event(), threading.Event()
+
+    def factory(name, device):
+        if name == "second":
+            loading.set()
+            release.wait(5)
+        return object()
+
+    mgr = ModelManager(embedder_factory=factory)
+    mgr.embedder("first")
+
+    loader = threading.Thread(target=mgr.embedder, args=("second",))
+    loader.start()
+    assert loading.wait(5)
+    try:
+        results: dict[str, bool] = {}
+
+        def probe():
+            results["first"] = mgr.is_loaded("first")
+            results["second"] = mgr.is_loaded("second")
+            results["other"] = mgr.is_loaded("other")
+
+        checker = threading.Thread(target=probe)
+        checker.start()
+        checker.join(timeout=0.5)
+        assert not checker.is_alive(), "ModelManager.is_loaded() blocked on _load_lock"
+        assert results == {"first": True, "second": False, "other": False}
+    finally:
+        release.set()
+        loader.join(5)
+    assert mgr.is_loaded("second")
+
+
 # --------------------------------------------------------------------------- #
 # OCR settings
 # --------------------------------------------------------------------------- #
