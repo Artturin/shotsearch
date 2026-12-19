@@ -96,9 +96,7 @@ class Style:
         on = enabled and not os.environ.get("NO_COLOR") and (not on_windows() or enable_vt(sys.stdout))
         self.b = "\033[1m" if on else ""
         self.d = "\033[2m" if on else ""
-        self.c = "\033[36m" if on else ""
         self.y = "\033[33m" if on else ""
-        self.m = "\033[35m" if on else ""
         self.hl = "\033[1;33m" if on else "["
         self.hl_end = "\033[0m" if on else "]"
         self.r = "\033[0m" if on else ""
