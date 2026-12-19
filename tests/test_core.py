@@ -178,6 +178,17 @@ def test_unreadable_image_is_recorded_and_retried(app, pics):
     assert app.stats().errors == 0
 
 
+def test_stats_distinguishes_dash_category_from_uncategorised(app, tmp_path):
+    app.categories_path.write_text(json.dumps({"-": "a red picture"}))
+    folder = tmp_path / "dash_pics"
+    make_image(folder / "good.png", "red")
+    (folder / "bad.png").write_bytes(b"not an image")
+    report = app.index(opts(folder))
+    assert (report.analysed, report.errors) == (2, 1)
+    by_name = {c.name: c.count for c in app.stats().categories}
+    assert by_name == {"-": 1, None: 1}
+
+
 @pytest.mark.parametrize("how", ["force", "redo_ocr"])
 def test_a_failed_reanalysis_keeps_the_stored_analysis(app, pics, monkeypatch, how):
     # e.g. a network share that drops during `--redo-ocr`: the file is the same, it just can't be read now

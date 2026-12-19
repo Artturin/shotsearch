@@ -196,10 +196,9 @@ class ShotSearch:
         total = con.execute("SELECT count(*) FROM files").fetchone()[0]
         with_text = con.execute("SELECT count(*) FROM files WHERE ocr_text != ''").fetchone()[0]
         errs = con.execute("SELECT count(*) FROM files WHERE error IS NOT NULL").fetchone()[0]
-        # grouped on the '-' stand-in, as the listing always was
-        cats = [CategoryCount(None if row["c"] == "-" else row["c"], row["n"], row["s"])
-                for row in con.execute("SELECT coalesce(category, '-') c, count(*) n, avg(category_score) s "
-                                       "FROM files GROUP BY c ORDER BY n DESC")]
+        cats = [CategoryCount(row["category"], row["n"], row["s"])
+                for row in con.execute("SELECT category, count(*) n, avg(category_score) s "
+                                       "FROM files GROUP BY category ORDER BY n DESC")]
         error_files = [(row["path"], row["error"]) for row in con.execute(
             "SELECT path, error FROM files WHERE error IS NOT NULL")] if with_errors else []
         return Stats(db_path=self.db.path, model=stored_model(con), total=total, with_text=with_text,
