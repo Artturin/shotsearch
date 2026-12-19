@@ -1,6 +1,7 @@
 """`shotsearch pick`: choose among search results interactively in fzf, with image previews."""
 from __future__ import annotations
 
+import os
 import shlex
 import shutil
 import subprocess
@@ -27,8 +28,10 @@ def pick(results: list[SearchResult], db_path: Path, null: bool = False) -> int:
         preview = f"{chafa} {{}} 2>/dev/null || {shlex.quote(sys.executable)} -m shotsearch thumbnail {{}} | {chafa} -"
     else:
         preview = f"{shlex.quote(sys.executable)} -m shotsearch --db {shlex.quote(str(db_path))} show {{}}"
+    # fzf runs --preview through $SHELL; our preview uses POSIX sh syntax (${...}, 2>/dev/null, ||)
+    env = {**os.environ, "SHELL": shutil.which("sh") or "/bin/sh"}
     proc = subprocess.run(
         ["fzf", "--multi", "--read0", "--print0", "--preview", preview, "--preview-window", "right,60%"],
-        input="\0".join(r.path for r in results), text=True, stdout=subprocess.PIPE, check=False)
+        input="\0".join(r.path for r in results), text=True, stdout=subprocess.PIPE, check=False, env=env)
     print_paths([p for p in (proc.stdout or "").split("\0") if p], null=null)
     return proc.returncode

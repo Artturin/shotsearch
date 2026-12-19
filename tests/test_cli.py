@@ -290,6 +290,26 @@ def test_pick_pipes_results_through_fzf(run, pics, monkeypatch):
 
 
 @posix_only("`pick` is not supported on Windows")
+def test_pick_forces_posix_sh_for_preview(run, pics, monkeypatch):
+    import shutil
+    run("index", pics)
+    seen = {}
+
+    def fake_fzf(cmd, input, **kw):
+        seen["env"] = kw.get("env")
+        return type("Proc", (), {"stdout": "", "returncode": 130})()
+
+    real_which = shutil.which
+    monkeypatch.setenv("SHELL", "/usr/bin/fish")
+    monkeypatch.setattr("shotsearch.cli.picker.shutil.which",
+                        lambda name: real_which(name) if name == "sh" else f"/bin/{name}")
+    monkeypatch.setattr("shotsearch.cli.picker.subprocess.run", fake_fzf)
+    run("pick", "-c", "greenish")
+    assert seen["env"] is not None
+    assert seen["env"]["SHELL"] == (real_which("sh") or "/bin/sh")
+
+
+@posix_only("`pick` is not supported on Windows")
 def test_pick_previews_videos_through_thumbnail(run, tmp_path, monkeypatch):
     """chafa cannot read videos, but reads an image from stdin: when it fails on the file, the
     preview pipes `thumbnail`'s frame into it. Images keep going to chafa directly."""
