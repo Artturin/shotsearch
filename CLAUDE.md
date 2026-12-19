@@ -28,10 +28,13 @@ Textual.
 
 ## Conventions
 
-- Test with `uv run pytest`, lint with `uv run ruff check src tests`.
+- Test with `uv run pytest`, lint with `uv run ruff check src tests`, and type-check with
+  `uv run ty check --python-platform linux` and
+  `uv run ty check --python-platform win32 --exclude src/shotsearch/tui/ --exclude tests/test_tui.py`.
 - One commit per fix, with a test that fails without the fix; confirm that by running it on the old code.
-- Run the tests and the linter as separate steps and read each exit code before committing. A commit
-  that changes only Markdown files (`README.md`, `docs/`, `CLAUDE.md`) needs neither: nothing reads them.
+- Run the tests, linter and type checks as separate steps and read each exit code before committing.
+  A commit that changes only Markdown files (`README.md`, `docs/`, `CLAUDE.md`) needs none of them:
+  nothing reads them.
 - After a change to threads, timers or closing an index, run the GUI and TUI test files several times,
   also under load.
 - CI also runs the tests on Windows. In tests, compare paths as `Path` objects, or as the exact object

@@ -119,15 +119,15 @@ with a message saying so. `rocm` is Linux-only as well; use `cpu`.
 ## CLI
 
 ```sh
-ss index -n -v DIR...                # dry run: what would change
-ss index --exclude DIR/raw DIR       # skip a folder inside (also: "exclude" in config.json)
-ss search -k 100 --json "error"      # more results, machine-readable (includes "similarity")
-ss search -0 -t receipt | xargs -0 ls -l   # paths for other programs, exact (--paths: one per line)
-ss pick "error"                      # fzf with image previews (chafa, else `shotsearch show`); not on Windows
-ss show PATH
-ss thumbnail PATH > frame.png        # the image read from a file: for a video, the frame it is indexed by
-ss stats --errors
-ss prune -n                          # index entries whose file is gone (index does this too)
+shotsearch index -n -v DIR...                # dry run: what would change
+shotsearch index --exclude DIR/raw DIR       # skip a folder inside (also: "exclude" in config.json)
+shotsearch search -k 100 --json "error"      # more results, machine-readable (includes "similarity")
+shotsearch search -0 -t receipt | xargs -0 ls -l   # paths for other programs, exact (--paths: one per line)
+shotsearch pick "error"                      # fzf with image previews (chafa, else `shotsearch show`); not on Windows
+shotsearch show PATH
+shotsearch thumbnail PATH > frame.png        # the image read from a file: for a video, the frame it is indexed by
+shotsearch stats --errors
+shotsearch prune -n                          # index entries whose file is gone (index does this too)
 ```
 
 Exit status, as grep's: 0 when done, 1 when `search` or `pick` finds nothing (or `reembed` has to be
@@ -180,9 +180,9 @@ Re-running `index` is incremental:
 ## Categories
 
 ```sh
-ss categories --init        # writes ~/.config/shotsearch/categories.json
-ss recategorize -n          # preview what changes
-ss recategorize             # apply (uses stored embeddings, takes seconds)
+shotsearch categories --init        # writes ~/.config/shotsearch/categories.json
+shotsearch recategorize -n          # preview what changes
+shotsearch recategorize             # apply (uses stored embeddings, takes seconds)
 ```
 
 - The built-in defaults are kinds of screenshot (chat, web page, social media post, terminal, code,
@@ -218,11 +218,11 @@ defaults.
 ```
 
 ```sh
-ss config --init            # write a config.json describing what is in use now
-ss config                   # show the settings and the model the index was built with
-ss reembed -n               # after changing embedding_model: what would be embedded again
-ss reembed                  # switch the index to it; the OCR text is kept
-ss index --redo-ocr DIR     # after changing ocr: redo only the images with text from other settings
+shotsearch config --init            # write a config.json describing what is in use now
+shotsearch config                   # show the settings and the model the index was built with
+shotsearch reembed -n               # after changing embedding_model: what would be embedded again
+shotsearch reembed                  # switch the index to it; the OCR text is kept
+shotsearch index --redo-ocr DIR     # after changing ocr: redo only the images with text from other settings
 ```
 
 - **`embedding_model`**: any SigLIP checkpoint on Hugging Face, downloaded on first use. An index holds
@@ -288,7 +288,7 @@ profile.
   profiles/memes/index.db                 unless "db" says otherwise
 ```
 
-- `"folders"` lists a profile's picture folders: `ss index` with no paths goes through them.
+- `"folders"` lists a profile's picture folders: `shotsearch index` with no paths goes through them.
   `"exclude"` lists folders inside them that indexing skips. `"db"` puts the index file somewhere else.
   Relative paths are relative to the config file. These keys also work in the default profile.
 - A profile without a `categories.json` uses the default profile's. Its `config.json` is laid over the
@@ -299,9 +299,9 @@ profile.
 - A name that does not exist is an error, not a new empty index. To remove a profile, delete its two
   directories.
 - GUI: the Profile menu switches the open window to another profile (loaded models stay loaded) and
-  creates new ones. `ss gui --profile NAME` picks the starting one, otherwise it opens the one used
-  last. The index panel can index "all of this profile's folders" and remember a folder in the
-  profile. File > Settings > Locations edits the index file, the folders and the excluded folders.
+  creates new ones. `shotsearch gui --profile NAME` picks the starting one, otherwise it opens the
+  one used last. The index panel can index "all of this profile's folders" and remember a folder in
+  the profile. File > Settings > Locations edits the index file, the folders and the excluded folders.
 
 ## GUI
 
@@ -322,8 +322,8 @@ profile.
 - File > Edit categories: change `categories.json`, preview the effect (a dry run), then apply.
 - SigLIP is loaded on the first hybrid or description search and stays loaded; the status bar shows its
   state (not loaded, loading, ready) and the index size.
-- Window size, splitter positions, search mode, whole words and recent folders are kept in
-  `~/.config/shotsearch/shotsearch.ini`.
+- Window size, splitter positions, search mode, whole words, result limit, last profile and recent
+  folders are kept in `~/.config/shotsearch/shotsearch.ini`.
 - Wayland: with `WAYLAND_DISPLAY` set it asks Qt for `wayland;xcb` (Wayland first, X11/XWayland as the
   fallback). A user-set `QT_QPA_PLATFORM` overrides that. Thumbnails are rendered for the output's scale
   factor, fractional ones included. The PySide6 wheel brings its own Qt; on NixOS the system libraries
@@ -341,7 +341,7 @@ work. The footer lists the keys of the current screen.
 | `↑` `↓` `j` `k`, PgUp/PgDn, Home/End | move in the results; the preview follows |
 | `Enter` | details: large image, OCR text, category and score |
 | `y` / `t` / `o` | copy the path / copy the text (details) / open the folder in the file manager |
-| `i` | index a folder: dry run, keep missing, retry failed, redo OCR text, all of the profile's folders; progress with the current file; `ctrl+x` cancels |
+| `i` | index a folder: dry run, keep missing, retry failed, redo OCR text, all of the profile's folders, remember this folder in the profile; progress with the current file; `ctrl+x` cancels |
 | `c` | edit the categories as `name: prompt` lines; `ctrl+p` previews (dry run), `ctrl+s` applies |
 | `m` | the models in use (read-only) and what is pending; `r` previews a re-embed, `o` previews redoing OCR text, `Enter` runs what was previewed |
 | `p` | switch profile, or `n` for a new one |
