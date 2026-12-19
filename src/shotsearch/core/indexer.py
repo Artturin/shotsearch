@@ -308,14 +308,16 @@ def apply_plan(con, plan: IndexPlan, opts: IndexOptions, models: ModelManager, c
         progress(ProgressEvent(Stage.ANALYSE, current=0, total=len(plan.analyse)))
     pool = ThreadPoolExecutor(max_workers=opts.jobs)
     try:
-        _analyse_batches(con, plan.analyse, opts.batch_size, pool, ocr, ocr_settings, plan.model, emb, cat_emb,
-                         cat_names, report, progress, cancel)
+        committed = _analyse_batches(con, plan.analyse, opts.batch_size, pool, ocr, ocr_settings, plan.model, emb,
+                                     cat_emb, cat_names, report, progress, cancel)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
     with con:
         for src_path, it in plan.copies_after:
-            src = con.execute("SELECT id FROM files WHERE path=?", (src_path,)).fetchone()
+            if src_path not in committed:
+                continue
+            src = con.execute("SELECT id FROM files WHERE path=? AND hash=?", (src_path, it.hash)).fetchone()
             if src:
                 con.execute(COPY, (str(it.path), it.size, it.mtime, time.time(), src["id"]))
     return report
@@ -378,9 +380,11 @@ def embed_each(emb, images) -> list:
 
 
 def _analyse_batches(con, items, batch_size, pool, ocr, ocr_settings, model, emb, cat_emb, cat_names,
-                     report: IndexReport, progress: ProgressCallback | None, cancel: CancelToken | None):
+                     report: IndexReport, progress: ProgressCallback | None,
+                     cancel: CancelToken | None) -> set[str]:
     import numpy as np
     done = 0
+    committed: set[str] = set()
     for batch in chunks(items, batch_size):
         records, images = [], []
         for result in pool.map(functools.partial(load_and_ocr, ocr=ocr, cancel=cancel,
@@ -396,7 +400,7 @@ def _analyse_batches(con, items, batch_size, pool, ocr, ocr_settings, model, emb
                 progress(ProgressEvent(Stage.ANALYSE, current=done, total=len(items), path=rec["path"]))
         if cancel and cancel.cancelled:
             report.cancelled = True  # the unfinished batch is dropped; committed ones stay
-            return
+            return committed
 
         ok = [r for r in records if r["error"] is None]
         if ok:
@@ -420,9 +424,11 @@ def _analyse_batches(con, items, batch_size, pool, ocr, ocr_settings, model, emb
             kept = {r["path"] for r in failed if con.execute(
                 "SELECT 1 FROM files WHERE path=? AND hash=? AND error IS NULL", (r["path"], r["hash"])).fetchone()}
             con.executemany(UPSERT, [r for r in records if r["path"] not in kept])
+        committed.update(r["path"] for r in records)
         report.analysed += len(records) - len(kept)
         report.errors += len(failed) - len(kept)
         report.kept += len(kept)
+    return committed
 
 
 def find_missing(con, roots: list[Path] | None) -> list[tuple[int, str]]:

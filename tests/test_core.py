@@ -546,6 +546,62 @@ def test_cancel_while_scanning(app, pics):
     assert report.cancelled and report.plan is None and app.stats().total == 0
 
 
+def test_cancelled_index_does_not_copy_from_uncommitted_reanalysis(app, tmp_path):
+    """A duplicate of a file being re-analysed (modified or --redo-ocr) must not copy the source's
+    old row if the run is cancelled before the source's batch commits."""
+    folder = tmp_path / "pics"
+    first = make_image(folder / "0_first.png", "red", (8, 8))
+    target = make_image(folder / "a.png", "red", (9, 9))
+    app.index(opts(folder, jobs=1))
+
+    # Overwrite both: 0_first.png -> blue (batch 1), a.png -> green (batch 2), plus duplicates of each.
+    make_image(first, "blue", (10, 10))
+    make_image(target, "green", (11, 11))
+    first_copy = folder / "0_first_copy.png"
+    target_copy = folder / "b.png"
+    first_copy.write_bytes(first.read_bytes())
+    target_copy.write_bytes(target.read_bytes())
+
+    token = CancelToken()
+
+    def cancel_on_second_batch(event):
+        if event.stage is Stage.ANALYSE and event.current == 2:
+            token.cancel()
+
+    report = app.index(opts(folder, batch_size=1, jobs=1), progress=cancel_on_second_batch, cancel=token)
+    assert report.cancelled and report.analysed == 1
+    assert app.get_image(first_copy).category == "bluish"
+    assert app.get_image(first_copy).hash == app.get_image(first).hash
+    with pytest.raises(NotIndexedError):
+        app.get_image(target_copy)
+
+
+def test_cancelled_redo_ocr_does_not_copy_stale_ocr_to_new_duplicate(app, tmp_path):
+    folder = tmp_path / "pics"
+    first = make_image(folder / "0_first.png", "blue", (8, 8))
+    target = make_image(folder / "a.png", "red", (9, 9))
+    app.index(opts(folder, jobs=1))
+
+    first_copy = folder / "0_first_copy.png"
+    target_copy = folder / "b.png"
+    first_copy.write_bytes(first.read_bytes())
+    target_copy.write_bytes(target.read_bytes())
+
+    token = CancelToken()
+
+    def cancel_on_second_batch(event):
+        if event.stage is Stage.ANALYSE and event.current == 2:
+            token.cancel()
+
+    new_ocr = {"Global.max_side_len": 999}
+    report = app.index(opts(folder, redo_ocr=True, ocr_params=new_ocr, batch_size=1, jobs=1),
+                       progress=cancel_on_second_batch, cancel=token)
+    assert report.cancelled and report.analysed == 1
+    assert app.get_image(first_copy).hash == app.get_image(first).hash
+    with pytest.raises(NotIndexedError):
+        app.get_image(target_copy)
+
+
 # --------------------------------------------------------------------------- #
 # search
 # --------------------------------------------------------------------------- #
