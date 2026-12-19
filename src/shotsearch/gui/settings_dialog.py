@@ -206,7 +206,8 @@ class SettingsDialog(QDialog):
         version, size, lang = (ocr.get(f"Rec.{key}") for key in ("ocr_version", "model_type", "lang_type"))
         chosen = ocr_model_params(version, size, lang) if version and size and lang else None
         row = self.ocr_version_combo.findData(version)
-        matched = bool(chosen) and all(ocr.get(k) == v for k, v in chosen.items()) and row >= 0
+        listed = any(c.version == version and c.model_type == size and lang in c.langs for c in self._ocr_choices)
+        matched = bool(chosen) and listed and all(ocr.get(k) == v for k, v in chosen.items()) and row >= 0
         # nothing chosen, or a combination the lists do not offer: no model, keep it all as written
         self.ocr_version_combo.setCurrentIndex(row if matched else 0)
         # Refill the size and language lists even if the version row didn't change (no signal then),

@@ -779,6 +779,14 @@ def test_settings_dialog_form_round_trip(qtbot, indexed_window, app):
     dialog.set_settings(Settings(ocr=odd))
     assert dialog.ocr_version_combo.currentData() is None and dialog.settings().ocr == odd
 
+    # valid version, but size or language not in the combo lists: must not be silently overwritten
+    for unlisted in (
+        ocr_model_params("PP-OCRv5", "nonexistent_size", "en"),
+        ocr_model_params("PP-OCRv5", "mobile", "nonexistent_lang"),
+    ):
+        dialog.set_settings(Settings(ocr=unlisted))
+        assert dialog.ocr_version_combo.currentData() is None and dialog.settings().ocr == unlisted
+
     dialog.ocr_extra_edit.setText("{bad")
     qtbot.mouseClick(dialog.preview_button, Qt.MouseButton.LeftButton)
     assert dialog.preview_edit.toPlainText().startswith("The other OCR parameters are not valid JSON")
