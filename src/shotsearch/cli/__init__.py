@@ -304,9 +304,9 @@ def cmd_categories(app: ShotSearch, args):
     if args.init:
         app.init_categories(dry_run=args.dry_run)
         if args.dry_run:
-            print(f"[dry-run] would write default categories to {p}")
+            print(f"[dry-run] would write categories to {shown(str(p))}")
         else:
-            print(f"wrote {p}; edit it, then run `{PROG} recategorize`")
+            print(f"wrote {shown(str(p))}; edit it, then run `{PROG} recategorize`")
         return 0
     print(f"categories ({shown(str(app.categories_source() or 'built-in defaults'))}):")
     for name, prompt in app.categories().items():
@@ -355,9 +355,9 @@ def cmd_config(app: ShotSearch, args):
     if args.init:
         app.init_settings(dry_run=args.dry_run)
         if args.dry_run:
-            print(f"[dry-run] would write the current settings to {p}")
+            print(f"[dry-run] would write the current settings to {shown(str(p))}")
         else:
-            print(f"wrote {p}; edit it, then see `{PROG} stats` for what needs redoing")
+            print(f"wrote {shown(str(p))}; edit it, then see `{PROG} stats` for what needs redoing")
         return 0
     settings = app.settings()
     pending = app.pending()
@@ -388,9 +388,9 @@ def cmd_profiles(_app: None, args):
     if args.create:
         profile = create_profile(args.create, dry_run=args.dry_run)
         if args.dry_run:
-            print(f"[dry-run] would create profile {profile.label} in {profile.config_dir}")
+            print(f"[dry-run] would create profile {profile.label} in {shown(str(profile.config_dir))}")
         else:
-            print(f"created profile {profile.label} ({profile.config_dir}); use it with `{PROG} --profile "
+            print(f"created profile {profile.label} ({shown(str(profile.config_dir))}); use it with `{PROG} --profile "
                   f"{profile.label} ...`. It uses the default profile's categories and models until it has its own.")
         return 0
     try:
@@ -399,7 +399,7 @@ def cmd_profiles(_app: None, args):
         warn(error_message(e))
         current = ...  # matches no profile
     models = ModelManager()  # loads nothing: only the sizes are shown
-    print(f"profiles ({config_dir() / 'profiles'}):")
+    print(f"profiles ({shown(str(config_dir() / 'profiles'))}):")
     for name in [None, *list_profiles()]:
         mark = "*" if name == current else " "
         label = name or DEFAULT_PROFILE
@@ -644,7 +644,10 @@ def main(argv=None):
         if not closed_pipe(e, on_windows(), sys.stdout is not None and sys.stdout.isatty()):
             raise
         devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, sys.stdout.fileno())
+        try:
+            os.dup2(devnull, sys.stdout.fileno())
+        finally:
+            os.close(devnull)
         return 141
     finally:
         if app is not None:

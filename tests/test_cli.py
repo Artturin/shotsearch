@@ -187,7 +187,7 @@ def test_categories_init(run, tmp_path):
     assert run("categories", "--init") == (2, "", f"shotsearch: error: {cats} already exists\n")
     cats.unlink()
     assert run("categories")[1].splitlines()[0] == "categories (built-in defaults):"
-    assert run("categories", "--init", "-n") == (0, f"[dry-run] would write default categories to {cats}\n", "")
+    assert run("categories", "--init", "-n") == (0, f"[dry-run] would write categories to {cats}\n", "")
     assert not cats.exists()
     assert run("categories", "--init") == (0, f"wrote {cats}; edit it, then run `shotsearch recategorize`\n", "")
     assert json.loads(cats.read_text())["meme"] == "a meme with caption text"
@@ -265,6 +265,37 @@ def test_a_closed_pipe_on_windows_may_be_einval():
     # Windows also gives EINVAL for a name it does not allow: that is a real error
     assert not cli.closed_pipe(OSError(errno.EINVAL, "Invalid argument", "C:\\a?b.png"),
                                windows=True, stdout_tty=False)
+
+
+def test_closed_pipe_closes_devnull_fd(monkeypatch, tmp_path, stubs):
+    monkeypatch.setattr(cli, "ModelManager", lambda **kw: stubs.manager())
+    monkeypatch.setattr(cli, "cmd_stats", lambda app, args: (_ for _ in ()).throw(BrokenPipeError()))
+    opened, duped, closed = [], [], []
+    monkeypatch.setattr(cli.os, "open", lambda path, flags: opened.append(path) or 999)
+    monkeypatch.setattr(cli.os, "dup2", lambda src, dst: duped.append((src, dst)))
+    monkeypatch.setattr(cli.os, "close", closed.append)
+    fake_stdout = type("Out", (), {"isatty": lambda self: False, "fileno": lambda self: 1})()
+    monkeypatch.setattr(cli.sys, "stdout", fake_stdout)
+    assert cli.main(["--db", str(tmp_path / "index.db"), "stats"]) == 141
+    assert opened == [os.devnull] and duped == [(999, 1)] and closed == [999]
+
+
+@posix_only("Windows rejects control characters in path names")
+def test_init_and_profiles_escape_control_chars_in_paths(run, tmp_path, monkeypatch):
+    bad_cfg = tmp_path / "cfg\x1b[31m"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(bad_cfg))
+    for argv in (
+        ("categories", "--init", "-n"),
+        ("categories", "--init"),
+        ("config", "--init", "-n"),
+        ("config", "--init"),
+        ("profiles", "--create", "work", "-n"),
+        ("profiles", "--create", "work"),
+        ("profiles",),
+    ):
+        code, out, err = run(*argv)
+        assert code == 0, (argv, err)
+        assert "\x1b" not in out and "\\x1b" in out, (argv, out)
 
 
 @posix_only("`pick` is not supported on Windows")
