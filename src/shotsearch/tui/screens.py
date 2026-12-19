@@ -567,7 +567,9 @@ class ModelsScreen(SubScreen):
         else:
             self._cancel = None
             if kind == "run-reembed":
-                outcome.update("\n".join(describe_reembed(result)))
+                outcome.update(
+                    "\n".join(describe_reembed(result))
+                    or "Nothing to re-embed: the index already uses the configured model.")
             else:
                 outcome.update(summarize_index(result, keep_missing=True))
             self.query_one("#bar", ProgressBar).update(total=100, progress=0 if result.cancelled else 100)

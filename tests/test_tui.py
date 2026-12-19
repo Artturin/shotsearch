@@ -708,6 +708,26 @@ def test_models_screen_shows_settings_and_previews_before_running(indexed, stubs
     drive(scenario)
 
 
+def test_models_screen_noop_reembed_shows_message(indexed):
+    """If another process completes the re-embed between preview (`r`) and run (`Enter`), the
+    outcome must explain that nothing needed re-embedding rather than going blank."""
+    from shotsearch.core import Settings
+    v2 = "stub/model-v2"
+
+    async def scenario():
+        indexed.write_settings(Settings(embedding_model=v2))
+        app = ShotSearchApp(indexed)
+        async with app.run_test(size=SIZE) as pilot:
+            screen = await open_screen(pilot, "m", "ModelsScreen")
+            await pilot.press("r")
+            await until(pilot, lambda: screen.armed == "reembed")
+            indexed.reembed(v2)  # already completed out-of-band before the user presses Enter
+            await pilot.press("enter")
+            await until(pilot, lambda: not screen.busy and static_text(screen, "#outcome") != "Running…")
+            assert "Nothing to re-embed" in static_text(screen, "#outcome")
+    drive(scenario)
+
+
 def test_models_screen_redo_ocr_preview_then_run(indexed, pics, stubs):
     from shotsearch.core import Settings
 
