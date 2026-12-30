@@ -7,7 +7,16 @@ from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QModelIndex, QSettings, QSize, Qt, Slot
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QGuiApplication, QKeySequence
-from PySide6.QtWidgets import QDialog, QDockWidget, QInputDialog, QMainWindow, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QDockWidget,
+    QInputDialog,
+    QMainWindow,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
 
 from shotsearch.common.actions import CategoriesOutcome, SettingsOutcome
 from shotsearch.common.overview import Overview, OverviewPacer, load_overview
@@ -34,6 +43,8 @@ from shotsearch.gui.plain import plain_label, plain_tooltip
 from shotsearch.gui.results import ResultsModel, ResultsView
 from shotsearch.gui.search_bar import SearchBar
 from shotsearch.gui.settings_dialog import SettingsDialog
+from shotsearch.gui.theme import SETTINGS_KEY as THEME_SETTINGS_KEY
+from shotsearch.gui.theme import ThemeMode, apply_theme, saved_theme_mode
 from shotsearch.gui.thumbnails import ThumbnailLoader
 from shotsearch.gui.workers import ModelStatusBridge, Task, TaskRunner
 
@@ -66,6 +77,8 @@ class MainWindow(QMainWindow):
         self._categories_dialog: CategoriesDialog | None = None
         self._settings_dialog: SettingsDialog | None = None
         self._index_model: str | None = None  # from the last overview
+        self._theme_mode = ThemeMode.SYSTEM
+        self._applying_theme = False
         self.setWindowTitle(window_title(core))
         self.resize(1200, 760)
 
@@ -78,6 +91,8 @@ class MainWindow(QMainWindow):
         self.results_view = ResultsView(self.results_model, self.thumbnails, self)
         left = QWidget(self)
         left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(8, 4, 4, 4)
+        left_layout.setSpacing(6)
         left_layout.addWidget(self.search_bar)
         left_layout.addWidget(self.results_view, 1)
         self.detail_pane = DetailPane(core, self.runner, self)
@@ -121,6 +136,9 @@ class MainWindow(QMainWindow):
         self.on_model_status_changed(self.model_bridge.current())
 
         self._restore_settings()
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            app.styleHints().colorSchemeChanged.connect(self.on_system_color_scheme_changed)
         self.refresh_overview()
         self.search_bar.focus_query()
 
@@ -175,6 +193,23 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(self.open_folder_action)
         view_menu = self.menuBar().addMenu("&View")
         view_menu.addAction(self.index_dock.toggleViewAction())
+        view_menu.addSeparator()
+        self.theme_menu = view_menu.addMenu("&Theme")
+        self.theme_group = QActionGroup(self)
+        self.theme_group.setExclusive(True)
+        self.theme_actions: dict[ThemeMode, QAction] = {}
+        for mode, label in (
+            (ThemeMode.SYSTEM, "Follow &system"),
+            (ThemeMode.DARK, "&Dark"),
+            (ThemeMode.LIGHT, "&Light"),
+        ):
+            action = QAction(label, self)
+            action.setCheckable(True)
+            action.setData(mode.value)
+            self.theme_group.addAction(action)
+            self.theme_menu.addAction(action)
+            self.theme_actions[mode] = action
+        self.theme_group.triggered.connect(self.on_theme_chosen)
         # filled each time it opens: profiles can be created outside the window too
         self.profile_menu = self.menuBar().addMenu("&Profile")
         self.profile_group = QActionGroup(self)
@@ -190,6 +225,9 @@ class MainWindow(QMainWindow):
 
     def _restore_settings(self):
         s = self._settings
+        self._theme_mode = saved_theme_mode(s)
+        self.theme_actions[self._theme_mode].setChecked(True)
+        self._apply_current_theme()
         for key, restore in (("window/geometry", self.restoreGeometry), ("window/state", self.restoreState),
                              ("window/splitter", self.splitter.restoreState),
                              ("window/detailSplitter", self.detail_pane.splitter.restoreState)):
@@ -228,6 +266,7 @@ class MainWindow(QMainWindow):
         s.setValue("search/mode", self.search_bar.mode().value)
         s.setValue("search/limit", self.search_bar.limit_spin.value())
         s.setValue("search/wholeWords", self.search_bar.whole_words_check.isChecked())
+        s.setValue(THEME_SETTINGS_KEY, self._theme_mode.value)
         s.sync()
 
     # -- profiles ------------------------------------------------------------- #
@@ -489,11 +528,48 @@ class MainWindow(QMainWindow):
     def on_status_message(self, text: str):
         self.statusBar().showMessage(text, 3000)
 
+    def _apply_current_theme(self):
+        if self._applying_theme:
+            return
+        app = QApplication.instance()
+        if not isinstance(app, QApplication):
+            return
+        self._applying_theme = True
+        try:
+            apply_theme(app, self._theme_mode)
+        finally:
+            self._applying_theme = False
+        self.results_view.viewport().update()
+        self.detail_pane.preview.update()
+
+    @Slot(QAction)
+    def on_theme_chosen(self, action: QAction):
+        try:
+            mode = ThemeMode(str(action.data()))
+        except ValueError:
+            return
+        if mode is self._theme_mode:
+            return
+        self._theme_mode = mode
+        self._settings.setValue(THEME_SETTINGS_KEY, mode.value)
+        self._apply_current_theme()
+
+    @Slot(object)
+    def on_system_color_scheme_changed(self, _scheme: object):
+        if self._theme_mode is ThemeMode.SYSTEM:
+            self._apply_current_theme()
+
     # -- shutdown --------------------------------------------------------------- #
 
     def closeEvent(self, event: QCloseEvent):
         """Save the layout, stop the workers and wait for them, so that no thread is still
         inside the core (or about to emit into deleted widgets) when the window goes away."""
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            try:
+                app.styleHints().colorSchemeChanged.disconnect(self.on_system_color_scheme_changed)
+            except (RuntimeError, TypeError):
+                pass
         self._save_settings()
         self._search_request += 1      # whatever still arrives is stale
         self._overview_request += 1

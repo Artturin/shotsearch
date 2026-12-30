@@ -1398,3 +1398,95 @@ def test_data_that_looks_like_html_is_shown_as_text(qtbot, app, pics, stubs, set
     data_labels = [label for label in labels if label.parent() is not None and label.text() != "Folder"]
     assert data_labels and all(label.textFormat() == Qt.TextFormat.PlainText for label in data_labels)
     assert plain_tooltip("a\n<b>") == "<p style='white-space:pre-wrap'>a\n&lt;b&gt;</p>"
+
+
+def test_theme_modes_and_live_switching(qtbot, qapp, app, settings, monkeypatch):
+    """Users can follow the OS theme (dark when unknown, e.g. sway without a Qt theme) or pick
+    Dark / Light from View > Theme; the choice is applied live and remembered in shotsearch.ini."""
+    from PySide6.QtGui import QPalette
+    from PySide6.QtWidgets import QProxyStyle
+
+    from shotsearch.gui.theme import (
+        DARK_STYLESHEET,
+        LIGHT_STYLESHEET,
+        SETTINGS_KEY,
+        ThemeMode,
+        apply_theme,
+        resolve_theme,
+        saved_theme_mode,
+    )
+
+    assert resolve_theme(ThemeMode.SYSTEM, Qt.ColorScheme.Light) == "light"
+    assert resolve_theme(ThemeMode.SYSTEM, Qt.ColorScheme.Dark) == "dark"
+    assert resolve_theme(ThemeMode.SYSTEM, Qt.ColorScheme.Unknown) == "dark"
+    assert resolve_theme(ThemeMode.LIGHT, Qt.ColorScheme.Dark) == "light"
+    assert resolve_theme(ThemeMode.DARK, Qt.ColorScheme.Light) == "dark"
+
+    # Missing or invalid values fall back to Follow system
+    assert saved_theme_mode(settings) is ThemeMode.SYSTEM
+    settings.setValue(SETTINGS_KEY, "not-a-theme")
+    assert saved_theme_mode(settings) is ThemeMode.SYSTEM
+    settings.remove(SETTINGS_KEY)
+
+    try:
+        # Explicit dark and light modes both use our Fusion proxy style with readable contrast
+        assert apply_theme(qapp, ThemeMode.DARK) == "dark"
+        assert qapp.styleSheet() == DARK_STYLESHEET
+        assert qapp.palette().color(QPalette.ColorRole.Window).lightness() < 50
+        assert qapp.palette().color(QPalette.ColorRole.WindowText).lightness() > 200
+
+        assert apply_theme(qapp, ThemeMode.LIGHT) == "light"
+        assert qapp.styleSheet() == LIGHT_STYLESHEET
+        assert qapp.palette().color(QPalette.ColorRole.Window).lightness() > 220
+        assert qapp.palette().color(QPalette.ColorRole.WindowText).lightness() < 50
+
+        qapp.setStyleSheet("")
+        try:
+            style = qapp.style()
+            assert isinstance(style, QProxyStyle)
+            assert style.baseStyle().name().lower() == "fusion"
+        finally:
+            assert apply_theme(qapp, ThemeMode.LIGHT) == "light"
+
+        # Switching from View > Theme updates the live app and persists across restarts
+        first = MainWindow(app, settings)
+        qtbot.addWidget(first)
+        assert first.theme_actions[ThemeMode.SYSTEM].isChecked()
+
+        first.theme_actions[ThemeMode.LIGHT].trigger()
+        assert qapp.styleSheet() == LIGHT_STYLESHEET
+        assert saved_theme_mode(settings) is ThemeMode.LIGHT
+        first.close()
+
+        second = MainWindow(app, settings)
+        qtbot.addWidget(second)
+        assert second.theme_actions[ThemeMode.LIGHT].isChecked()
+        assert qapp.styleSheet() == LIGHT_STYLESHEET
+
+        second.theme_actions[ThemeMode.DARK].trigger()
+        assert qapp.styleSheet() == DARK_STYLESHEET
+        assert saved_theme_mode(settings) is ThemeMode.DARK
+
+        # Live OS color-scheme changes are ignored in explicit Dark/Light modes, and followed in System mode
+        os_scheme = [Qt.ColorScheme.Light]
+        monkeypatch.setattr(qapp.styleHints(), "colorScheme", lambda: os_scheme[0])
+        qapp.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Light)
+        assert qapp.styleSheet() == DARK_STYLESHEET
+
+        second.theme_actions[ThemeMode.SYSTEM].trigger()
+        assert saved_theme_mode(settings) is ThemeMode.SYSTEM
+        assert qapp.styleSheet() == LIGHT_STYLESHEET
+
+        os_scheme[0] = Qt.ColorScheme.Dark
+        qapp.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Dark)
+        assert qapp.styleSheet() == DARK_STYLESHEET
+
+        # Closing disconnects the window from further OS theme changes
+        second.close()
+        os_scheme[0] = Qt.ColorScheme.Light
+        qapp.styleHints().colorSchemeChanged.emit(Qt.ColorScheme.Light)
+        assert qapp.styleSheet() == DARK_STYLESHEET
+    finally:
+        monkeypatch.undo()
+        apply_theme(qapp, ThemeMode.SYSTEM)
+

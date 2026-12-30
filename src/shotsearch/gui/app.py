@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from shotsearch.core import ModelManager, ShotSearch, ShotsearchError, list_profiles, resolve_profile
 from shotsearch.gui.main_window import MainWindow
+from shotsearch.gui.theme import apply_theme, saved_theme_mode
 
 APP_NAME = "shotsearch"
 
@@ -74,6 +75,7 @@ def run(db_path: Path | None = None, device: str | None = None, argv: list[str] 
     app.setOrganizationName(APP_NAME)   # QSettings: ~/.config/shotsearch/shotsearch.ini (%APPDATA% on Windows)
     app.setDesktopFileName(APP_NAME)    # the Wayland app_id, e.g. for sway `for_window` rules
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+    apply_theme(app, saved_theme_mode(QSettings()))
     signal.signal(signal.SIGINT, signal.SIG_DFL)  # Ctrl+C in the terminal ends the app
 
     models = ModelManager()  # shared by every profile the window opens: models stay loaded across a switch

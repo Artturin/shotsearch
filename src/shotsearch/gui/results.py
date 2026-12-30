@@ -15,10 +15,9 @@ from PySide6.QtCore import (
     Qt,
     Slot,
 )
-from PySide6.QtGui import QFontMetrics, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QApplication,
     QListView,
     QStyle,
     QStyledItemDelegate,
@@ -88,8 +87,9 @@ class ResultsModel(QAbstractListModel):
 class ResultDelegate(QStyledItemDelegate):
     """Paints one cell: the thumbnail, then "category score", then the file name."""
 
-    PADDING = 6
-    TEXT_GAP = 4
+    PADDING = 8
+    TEXT_GAP = 6
+    CARD_RADIUS = 8
 
     def __init__(self, thumb_size: QSize, parent=None):
         super().__init__(parent)
@@ -106,24 +106,38 @@ class ResultDelegate(QStyledItemDelegate):
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: ModelIndex):
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
-        name, opt.text, opt.icon = opt.text, "", QIcon()
-        opt.showDecorationSelected = True  # highlight the whole cell, not just the text lines
-        style = opt.widget.style() if opt.widget else QApplication.style()
-        style.drawPrimitive(QStyle.PrimitiveElement.PE_PanelItemViewItem, opt, painter, opt.widget)  # selection, hover
+        name = opt.text
 
         result: SearchResult | None = index.data(ResultsModel.ResultRole)
         pixmap: QPixmap | None = index.data(Qt.ItemDataRole.DecorationRole)
         box = QRect(opt.rect.x() + self.PADDING, opt.rect.y() + self.PADDING, self._thumb.width(), self._thumb.height())
         selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(opt.state & QStyle.StateFlag.State_MouseOver)
         group = QPalette.ColorGroup.Active if opt.state & QStyle.StateFlag.State_Active else QPalette.ColorGroup.Inactive
-        text_colour = opt.palette.color(group, QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text)
+        text_colour = opt.palette.color(group, QPalette.ColorRole.Text)
 
         painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        card = QRectF(opt.rect).adjusted(1.5, 1.5, -1.5, -1.5)
+        if selected:
+            accent = opt.palette.color(group, QPalette.ColorRole.Highlight)
+            fill = QColor(accent)
+            fill.setAlpha(48 if group == QPalette.ColorGroup.Active else 32)
+            painter.setBrush(fill)
+            painter.setPen(QPen(accent, 1.5))
+            painter.drawRoundedRect(card, self.CARD_RADIUS, self.CARD_RADIUS)
+        elif hovered:
+            painter.setBrush(opt.palette.color(group, QPalette.ColorRole.AlternateBase))
+            painter.setPen(QPen(opt.palette.color(group, QPalette.ColorRole.Mid), 1.0))
+            painter.drawRoundedRect(card, self.CARD_RADIUS, self.CARD_RADIUS)
+
         if pixmap is not None and not pixmap.isNull():
             self._draw_thumbnail(painter, box, pixmap)
         else:
+            painter.setBrush(opt.palette.color(group, QPalette.ColorRole.AlternateBase))
+            painter.setPen(QPen(opt.palette.color(group, QPalette.ColorRole.Mid), 1.0))
+            painter.drawRoundedRect(QRectF(box).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
             painter.setPen(opt.palette.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text))
-            painter.drawRect(box.adjusted(0, 0, -1, -1))
             # None: still decoding. A null pixmap: the file is gone or unreadable.
             painter.drawText(box, Qt.AlignmentFlag.AlignCenter, "…" if pixmap is None else "no preview")
 
@@ -132,8 +146,7 @@ class ResultDelegate(QStyledItemDelegate):
         painter.setFont(opt.font)
         top = box.bottom() + 1 + self.TEXT_GAP
         if result is not None:
-            faded = opt.palette.color(group, QPalette.ColorRole.HighlightedText if selected
-                                      else QPalette.ColorRole.PlaceholderText)
+            faded = opt.palette.color(group, QPalette.ColorRole.PlaceholderText)
             painter.setPen(faded)
             painter.drawText(QRect(box.x(), top, box.width(), line), Qt.AlignmentFlag.AlignCenter,
                              metrics.elidedText(category_label(result), Qt.TextElideMode.ElideRight, box.width()))
@@ -174,7 +187,8 @@ class ResultsView(QListView):
         self.setUniformItemSizes(True)                         # one size hint serves every row
         self.setLayoutMode(QListView.LayoutMode.Batched)       # lay out thousands of rows in slices
         self.setBatchSize(500)
-        self.setSpacing(4)
+        self.setSpacing(6)
+        self.setMouseTracking(True)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)

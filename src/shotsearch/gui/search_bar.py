@@ -51,6 +51,7 @@ class SearchBar(QWidget):
         limit_label.setBuddy(self.limit_spin)
 
         self.search_button = QPushButton("&Search", self)
+        self.search_button.setObjectName("primaryButton")
         self.search_button.setDefault(True)
 
         layout = QHBoxLayout(self)

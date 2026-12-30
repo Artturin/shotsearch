@@ -327,8 +327,15 @@ profile.
 - File > Edit categories: change `categories.json`, preview the effect (a dry run), then apply.
 - SigLIP is loaded on the first hybrid or description search and stays loaded; the status bar shows its
   state (not loaded, loading, ready) and the index size.
-- Window size, splitter positions, search mode, whole words, result limit, last profile and recent
-  folders are kept in `~/.config/shotsearch/shotsearch.ini`.
+- Window size, splitter positions, search mode, whole words, result limit, theme, last profile and
+  recent folders are kept in `~/.config/shotsearch/shotsearch.ini`.
+- Theme (`gui/theme.py`): `View > Theme` lets the user choose `Follow system` (default), `Dark`, or
+  `Light` (persisted as `ui/theme` in `shotsearch.ini`). Both themes use a `Fusion` proxy style,
+  matching `QPalette`, and QSS stylesheet so the look is consistent across Linux compositors without
+  a Qt platform theme (such as sway) and Windows (where Qt's default `windowsvista` style ignores OS
+  dark mode). `Follow system` follows `QStyleHints.colorScheme()` live (light when the OS reports
+  `Light`, dark when it reports `Dark` or `Unknown`), and explicit `Dark`/`Light` sets the Qt color
+  scheme hint so native Windows 10/11 title bars match.
 - Wayland: with `WAYLAND_DISPLAY` set it asks Qt for `wayland;xcb` (Wayland first, X11/XWayland as the
   fallback). A user-set `QT_QPA_PLATFORM` overrides that. Thumbnails are rendered for the output's scale
   factor, fractional ones included. The PySide6 wheel brings its own Qt; on NixOS the system libraries

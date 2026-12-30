@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal, Slot
-from PySide6.QtGui import QGuiApplication, QImage, QPainter, QPalette, QPixmap
+from PySide6.QtGui import QGuiApplication, QImage, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QPlainTextEdit,
@@ -47,7 +47,7 @@ class ImagePreview(QWidget):
         super().__init__(parent)
         self._pixmap = QPixmap()
         self._message = ""
-        self.setMinimumSize(120, 120)
+        self.setMinimumSize(120, 108)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def sizeHint(self) -> QSize:
@@ -62,18 +62,27 @@ class ImagePreview(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        frame = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        painter.setBrush(self.palette().color(QPalette.ColorRole.Base))
+        painter.setPen(QPen(self.palette().color(QPalette.ColorRole.Mid), 1.0))
+        painter.drawRoundedRect(frame, 6, 6)
+
+        inner = self.rect().adjusted(8, 8, -8, -8)
         if self._pixmap.isNull():
             painter.setPen(self.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._message)
+            painter.drawText(inner, Qt.AlignmentFlag.AlignCenter, self._message)
             return
         # Shown at most at its own size in logical pixels; a larger image is scaled down straight
         # from its full resolution to device pixels, so it stays sharp on scaled outputs.
         dpr = self.devicePixelRatioF() or 1.0
         natural = self._pixmap.size().toSizeF()
-        scale = min(1.0, self.width() / natural.width(), self.height() / natural.height())
+        avail_w = max(1, inner.width())
+        avail_h = max(1, inner.height())
+        scale = min(1.0, avail_w / natural.width(), avail_h / natural.height())
         target = natural * scale
-        x = round((self.width() - target.width()) / 2 * dpr) / dpr
-        y = round((self.height() - target.height()) / 2 * dpr) / dpr
+        x = round((inner.x() + (avail_w - target.width()) / 2) * dpr) / dpr
+        y = round((inner.y() + (avail_h - target.height()) / 2) * dpr) / dpr
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         painter.drawPixmap(QRectF(x, y, target.width(), target.height()), self._pixmap, QRectF(self._pixmap.rect()))
 
@@ -92,10 +101,13 @@ class DetailPane(QWidget):
 
         self.preview = ImagePreview(self)
         self.path_label = plain_label(self)
+        self.path_label.setObjectName("detailPath")
         self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.path_label.setWordWrap(True)
         self.category_label = plain_label(self)
+        self.category_label.setObjectName("detailMeta")
         self.info_label = plain_label(self)
+        self.info_label.setObjectName("detailMeta")
         self.info_label.setWordWrap(True)
         self.text_edit = QPlainTextEdit(self)
         self.text_edit.setReadOnly(True)  # still selectable and copyable
@@ -113,6 +125,7 @@ class DetailPane(QWidget):
         lower = QWidget(self)
         lower_layout = QVBoxLayout(lower)
         lower_layout.setContentsMargins(0, 0, 0, 0)
+        lower_layout.setSpacing(4)
         lower_layout.addWidget(self.path_label)
         lower_layout.addWidget(self.category_label)
         lower_layout.addWidget(self.info_label)
@@ -126,7 +139,7 @@ class DetailPane(QWidget):
         self.splitter.setStretchFactor(1, 2)
         self.splitter.setChildrenCollapsible(False)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(4, 4, 8, 4)
         layout.addWidget(self.splitter)
 
         self.copy_path_button.clicked.connect(self.on_copy_path_clicked)
