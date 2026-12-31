@@ -3,7 +3,7 @@
 The README is a short guide for people. How each feature behaves in detail (search ranking, incremental
 indexing, profiles, config keys, packaging, Windows, the TUI under tmux) is in `docs/ai/reference.md`:
 read the relevant part before changing behaviour, and update it with the change. Keep the README short.
-Personal notes: `CLAUDE.local.md`.
+Personal notes: `CLAUDE.local.md`. Taking/updating README screenshots: `.agents/skills/take-screenshots/SKILL.md`.
 
 ## Code layout
 
