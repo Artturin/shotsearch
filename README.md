@@ -11,8 +11,8 @@ branch so that the main history stays free of binary files.
 | `tui-detail.png` | the terminal app's details screen |
 | `cli-search.png` | `shotsearch search` in kitty |
 
-They were taken on 2026-12-07 on an index of eight sample pictures, built with
+They were taken on 2026-12-31 on an index of eight sample pictures, built with
 `google/siglip2-so400m-patch14-384` and the default categories, under a home directory of
-`/home/user`. The desktop app ran natively on Wayland in a headless sway at scale 1 (Qt's Fusion
-style), the terminal app and the command line in kitty in the same sway; `grim` took the
+`/home/user`. The desktop app ran natively on Wayland in a headless sway at scale 1 (dark Fusion
+theme), the terminal app and the command line in kitty in the same sway; `grim` took the
 screenshots and `oxipng` compressed them.
